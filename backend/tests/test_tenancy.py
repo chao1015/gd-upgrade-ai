@@ -254,3 +254,139 @@ def test_global_settings_admin_only_personal_config_isolated():
         assert admin.put("/api/config", json={"grading": {"multiple_mode": "loose"}}).status_code == 200
         assert alice.get("/api/config").json()["grading"]["multiple_mode"] == "loose"
         assert bob.get("/api/config").json()["grading"]["multiple_mode"] == "loose"
+
+
+def test_login_lockout_after_repeated_failures():
+    """连续错误密码达到上限后锁定，锁定期内即便密码正确也返回 429。"""
+    from app.main import app
+    from app.services import accounts
+
+    with TestClient(app) as c:
+        _reg(c, "lockme")
+        accounts._fails.clear()
+        for i in range(accounts.MAX_FAILS - 1):
+            r = c.post("/api/auth/login", json={"username": "lockme", "password": "wrong-password"})
+            assert r.status_code == 401, (i, r.text)
+        # 第 MAX_FAILS 次错误触发锁定
+        r = c.post("/api/auth/login", json={"username": "lockme", "password": "wrong-password"})
+        assert r.status_code == 429, r.text
+        # 锁定期内正确密码也不能通过
+        r = c.post("/api/auth/login", json={"username": "lockme", "password": "Passw0rd!"})
+        assert r.status_code == 429, r.text
+    accounts._fails.clear()
+
+
+def test_cross_user_write_is_forbidden():
+    """普通账号不能修改/删除管理员的全局题，也不能动别人的私有题。"""
+    from app.main import app
+    from app.db.session import SessionLocal
+    from app.models import Question, Subject
+    from app.core import tenancy
+    from sqlalchemy import select
+
+    with tenancy.as_admin(), SessionLocal() as db:
+        subj = db.scalar(select(Subject).limit(1))
+        g = Question(subject_id=subj.id, type="single", stem="全局题越权用例", answer="A", owner_id=None)
+        db.add(g)
+        db.commit()
+        gid = g.id
+
+    with TestClient(app) as admin, TestClient(app) as alice, TestClient(app) as bob:
+        _reg(admin, "admin")
+        _reg(alice, "alice")
+        _reg(bob, "bob")
+        aid = alice.get("/api/auth/me").json()["id"]
+
+        with tenancy.as_admin(), SessionLocal() as db:
+            p = Question(subject_id=subj.id, type="single", stem="alice私有越权用例", answer="B", owner_id=aid)
+            db.add(p)
+            db.commit()
+            pid = p.id
+
+        # 普通账号不能改/删管理员的全局题
+        assert alice.patch(f"/api/questions/{gid}", json={"stem": "篡改"}).status_code == 403
+        assert alice.delete(f"/api/questions/{gid}").status_code == 403
+        # bob 不能改/删 alice 的私有题（看不到 -> 403 或 404）
+        assert bob.patch(f"/api/questions/{pid}", json={"stem": "篡改"}).status_code in (403, 404)
+        assert bob.delete(f"/api/questions/{pid}").status_code in (403, 404)
+        # alice 可以改自己的私有题
+        assert alice.patch(f"/api/questions/{pid}", json={"stem": "alice改写"}).status_code == 200
+        # 全局题仍对 bob 可见
+        stems_bob = {q["stem"] for q in bob.get("/api/questions?size=100").json()["items"]}
+        assert "全局题越权用例" in stems_bob
+
+
+def test_backup_endpoints_admin_only():
+    """备份含全库用户数据：普通账号不能列出/创建/下载备份，管理员可以列出。"""
+    from app.main import app
+
+    with TestClient(app) as admin, TestClient(app) as normal:
+        _reg(admin, "admin")
+        _reg(normal, "normal")
+
+        # 普通账号一律 403
+        assert normal.get("/api/system/backups").status_code == 403
+        assert normal.post("/api/system/backup").status_code == 403
+        assert normal.get("/api/system/backups/app-20260101-000000-auto.db").status_code == 403
+
+        # 管理员可以列出（只读，不创建新快照，避免污染真实 data/backups）
+        r = admin.get("/api/system/backups")
+        assert r.status_code == 200 and "items" in r.json()
+
+
+def test_user_cannot_add_words_to_admin_global_book():
+    """普通账号不能在管理员全局词书里加词/导入，也不能改全局词书。"""
+    from app.main import app
+    from app.db.session import SessionLocal
+    from app.models import VocabBook, VocabWord
+    from app.core import tenancy
+    from sqlalchemy import select
+
+    with tenancy.as_admin(), SessionLocal() as db:
+        gb = VocabBook(name="全局词书-越权测试", owner_id=None)
+        db.add(gb)
+        db.commit()
+        gbid = gb.id
+
+    try:
+        with TestClient(app) as admin, TestClient(app) as alice:
+            _reg(admin, "admin")
+            _reg(alice, "alice")
+
+            # 全局词书对 alice 可见
+            assert alice.get(f"/api/vocab/books/{gbid}").status_code == 200
+            # 但不能往里加词 / 改词书
+            r = alice.post("/api/vocab/words", json={"book_id": gbid, "word": "hackword", "meaning": "x"})
+            assert r.status_code == 403, r.text
+            assert alice.patch(f"/api/vocab/books/{gbid}", json={"name": "篡改"}).status_code == 403
+
+            # 导入提交也要被拦（先生成一个预览 token）
+            prev = alice.post(
+                "/api/vocab/import/preview",
+                params={"book_id": gbid},
+                files={"file": ("w.csv", "word,meaning\napple,苹果\n".encode("utf-8"), "text/csv")},
+            )
+            assert prev.status_code == 200, prev.text
+            token = prev.json().get("token")
+            assert token
+            commit = alice.post(
+                "/api/vocab/import/commit",
+                json={"token": token, "book_id": gbid, "mapping": {"word": 0, "meaning": 1}},
+            )
+            assert commit.status_code == 403, commit.text
+
+            # 管理员自己可以往全局词书加词
+            r = admin.post(
+                "/api/vocab/words", json={"book_id": gbid, "word": "adminword", "meaning": "管理员词"}
+            )
+            assert r.status_code == 201, r.text
+    finally:
+        # 清理测试词书与单词，避免污染后续 test_vocab
+        with tenancy.as_admin(), SessionLocal() as db:
+            for w in db.scalars(select(VocabWord).where(VocabWord.book_id == gbid)).all():
+                db.delete(w)
+            db.flush()
+            b = db.get(VocabBook, gbid)
+            if b is not None:
+                db.delete(b)
+            db.commit()

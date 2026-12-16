@@ -172,6 +172,7 @@ def probe_ai() -> AIProbeOut:
 
 @router.get("/system/backups")
 def list_backups() -> dict:
+    tenancy.require_admin()  # 备份含全库用户数据，仅管理员可见
     return {
         "dir": "backend/data/backups",
         "auto_keep": backup.KEEP_AUTO,
@@ -182,11 +183,13 @@ def list_backups() -> dict:
 
 @router.post("/system/backup")
 def create_backup() -> dict:
+    tenancy.require_admin()
     return backup.create("manual")
 
 
 @router.get("/system/backups/{name}")
 def download_backup(name: str) -> FileResponse:
+    tenancy.require_admin()
     path = backup.resolve(name)
     if path is None:
         raise HTTPException(404, "备份不存在")

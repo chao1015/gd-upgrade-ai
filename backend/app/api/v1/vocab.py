@@ -459,7 +459,8 @@ def list_words(
 
 @router.post("/words", status_code=201)
 def create_word(payload: WordCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
-    _book_or_404(db, payload.book_id)
+    book = _book_or_404(db, payload.book_id)
+    tenancy.require_shared_owner(book)  # 管理员的全局词书普通账号只能读，不能往里加词
     word_text = " ".join(payload.word.split())
     if not word_text or len(word_text) > 120:
         raise HTTPException(400, "单词不能为空且不超过 120 字符")
@@ -657,7 +658,8 @@ async def import_preview(
 
 @router.post("/import/commit")
 def import_commit(payload: ImportCommitIn, db: Session = Depends(get_db)) -> dict[str, Any]:
-    _book_or_404(db, payload.book_id)
+    book = _book_or_404(db, payload.book_id)
+    tenancy.require_shared_owner(book)  # 全局词书普通账号只读
     preview = _PREVIEWS.get(payload.token)
     if not preview:
         raise HTTPException(400, "预览已过期，请重新上传文件")
