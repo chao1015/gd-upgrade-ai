@@ -132,7 +132,7 @@ normal GET /api/system/backups/not-exists.db -> 404（说明没有 403 管理员
 
 **位置**：`backend/app/api/v1/system.py` 的 `list_backups`、`create_backup`、`download_backup`。
 
-**修复内容（2026-12-16，已提交 `166c01f`，已部署）**：
+**修复内容（2026-12-16，已提交 `59c6d33`，已部署）**：
 - 3 个备份路由函数开头均加 `tenancy.require_admin()`（普通账号 403，管理员正常，未登录仍 401）。
 - 前端 `frontend/src/pages/Settings.tsx` 的「数据备份」卡片改为仅业务管理员可见（普通账号不再看到报错入口）。
 - 新增回归测试 `tests/test_tenancy.py::test_backup_endpoints_admin_only`：普通账号列出/创建/下载备份均 403；管理员可列出备份清单。
