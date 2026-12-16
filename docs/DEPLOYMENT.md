@@ -155,10 +155,15 @@ curl -s http://127.0.0.1:8000/api/health        # 应返回 {"status":"ok",...}
 
 ### 7.1 回滚数据库（用备份快照）
 
+> 完整恢复流程、演练与失败处理见 §8.5–§8.7。回滚前**先保留当前故障库**再覆盖。
+
 ```bash
 cd /opt/zb2027
 docker compose stop app
-# 选一个快照
+TS=$(date +%Y%m%d-%H%M%S)
+cp -a data/app.db data/app.db.before-restore-$TS           # 保留现场，便于回退/取证
+cp -a data/app.db-wal data/app.db.before-restore-$TS-wal 2>/dev/null || true
+# 选一个快照（先按 §8.5 第 1 步校验 gzip 与 integrity_check）
 ls -lh backups/db-*.db.gz
 gzip -dc backups/db-<时间戳>.db.gz > data/app.db
 rm -f data/app.db-wal data/app.db-shm      # 必须删伴随文件，避免旧 WAL 污染
@@ -184,31 +189,152 @@ bash /opt/zb2027/deploy/gen_certs.sh <服务器公网IP> && systemctl reload ngi
 
 ## 8. 备份与恢复指南
 
-### 8.1 备份机制（两层）
+> 原则：任何可能丢失数据的操作（升级、迁移、恢复）之前都先备份；验证一律在 `/tmp` 副本上做，**不得在正式数据库上做破坏性测试**。恢复会覆盖当前数据，属于不可逆操作，执行前须经项目所有者确认。
 
-1. **应用层**：`services/backup.py`，每次服务启动检查，一天最多一份，存 `data/backups/`，设置页可手动备份/下载。
-2. **系统层**：`deploy/backup.sh`（cron 每天 03:30），用 `sqlite3 .backup` 生成一致性快照到 `backups/`，保留 30 天；周日额外打包 `data/uploads`（保留 8 周）。
+### 8.1 自动备份机制（两层）
 
-> **关键**：WAL 模式下不要用 `cp` 复制 `app.db`——会拿到不一致状态。必须用 `sqlite3 .backup` 或 SQLite 的 `Connection.backup()` API。
+| 层 | 实现 | 触发/频率 | 存放位置 | 保留 |
+|---|---|---|---|---|
+| **应用层** | `backend/app/services/backup.py` | 服务启动时 `maybe_auto()`：距上次自动快照超过 **24 小时**才补一份；设置页可手动「立即备份」 | `{DATA_DIR}/backups/app-YYYYmmdd-HHMMSS-auto.db`（线上 `/opt/zb2027/data/backups/`）；手动为 `-manual.db` | `KEEP_AUTO=7` 份、`KEEP_MANUAL=20` 份，超出自动清理（`_prune()`） |
+| **系统层 · 数据库** | `deploy/backup.sh` + cron `/etc/cron.d/zb2027-backup` | 每天 **03:30** 执行（日志 `/opt/zb2027/logs/backup.log`） | `/opt/zb2027/backups/db-YYYYmmdd-HHMMSS.db.gz`，`chmod 600` | **30 天**（`find -mtime +30 -delete`） |
+| **系统层 · 上传资料** | 同上脚本 | 仅周日（`date +%u = 7`）且 `data/uploads/` 非空 | `/opt/zb2027/backups/uploads-YYYYmmdd-HHMMSS.tar.gz` | **8 周**（56 天） |
 
-### 8.2 手动备份
+补充说明：
+
+- 应用层快照只对 `DATA_DIR` 下的主库生效（`maybe_auto()` 会排除测试库/临时库）。
+- 系统层脚本用 `sqlite3 data/app.db ".backup ..."`（**正确处理 WAL**），不是 `cp`。
+- 手动命名的快照（如 `pre-accounts-*.db.gz`）**不会**被 `backup.sh` 的清理规则删除，需要人工管理。
+- 健康状态查看命令：
 
 ```bash
+ls -lh /opt/zb2027/backups/            # 系统层：db-*.db.gz / uploads-*.tar.gz
+ls -lh /opt/zb2027/data/backups/       # 应用层：app-*.db
+cat /etc/cron.d/zb2027-backup          # 确认 cron 仍在
+tail -20 /opt/zb2027/logs/backup.log   # 查看最近备份日志
+```
+
+### 8.2 备份保留周期总表
+
+| 备份类型 | 命名 | 保留 | 清理方式 |
+|---|---|---|---|
+| 应用层自动快照 | `data/backups/app-*-auto.db` | 最近 7 份 | `backup.py::_prune()` |
+| 应用层手动快照 | `data/backups/app-*-manual.db` | 最近 20 份 | `backup.py::_prune()` |
+| 系统层数据库快照 | `backups/db-*.db.gz` | 30 天 | `backup.sh` 的 `find -mtime +30 -delete` |
+| 系统层上传资料 | `backups/uploads-*.tar.gz` | 8 周 | `backup.sh` 的 `find -mtime +56 -delete` |
+| 迁移前手工快照 | `backups/pre-*.db.gz` | 人工管理 | 不自动清理 |
+
+> 备份文件包含用户密码哈希、学习数据与 API Key 的加密密文，属于敏感文件：`chmod 600`、禁止提交 Git、禁止外发。`.gitignore` 已排除本地数据库与备份目录。
+
+### 8.3 手动备份
+
+```bash
+# 系统层（推荐，脚本含 chmod 600 与清理逻辑）
 bash /opt/zb2027/deploy/backup.sh
-# 或应用层：设置页 →「立即备份」
+
+# 只做一份数据库一致性快照（手工，含 gzip）
+TS=$(date +%Y%m%d-%H%M%S)
+sqlite3 /opt/zb2027/data/app.db ".backup '/opt/zb2027/backups/manual-$TS.db'"
+gzip -f "/opt/zb2027/backups/manual-$TS.db" && chmod 600 "/opt/zb2027/backups/manual-$TS.db.gz"
 ```
 
-### 8.3 恢复步骤
+或在网页「设置 → 数据与备份 → 立即备份」（应用层快照）。
 
-见 §7.1。要点：停服务 → 解压快照覆盖 `app.db` → 删除 `-wal`/`-shm` → 修属主 → 启服务 → 健康检查。
+### 8.4 数据库迁移 / 升级前备份（强制）
 
-### 8.4 验证备份完整性
+每次 `docker compose up -d --build`（尤其改了模型、会触发启动自动迁移）之前：
 
 ```bash
-gzip -dc backups/db-<时间戳>.db.gz > /tmp/check.db
-sqlite3 /tmp/check.db "PRAGMA integrity_check;"    # 应输出 ok
-sqlite3 /tmp/check.db "select count(*) from questions;"   # 核对题量
+cd /opt/zb2027
+TS=$(date +%Y%m%d-%H%M%S)
+sqlite3 data/app.db ".backup '/opt/zb2027/backups/pre-<变更名>-$TS.db'"
+gzip -f "/opt/zb2027/backups/pre-<变更名>-$TS.db"
+chmod 600 "/opt/zb2027/backups/pre-<变更名>-$TS.db.gz"
+# 必须先校验通过，再执行升级
+gzip -t "/opt/zb2027/backups/pre-<变更名>-$TS.db.gz"
+gzip -dc "/opt/zb2027/backups/pre-<变更名>-$TS.db.gz" > /tmp/pre_check.db
+sqlite3 /tmp/pre_check.db "PRAGMA integrity_check;"   # 必须输出 ok
+rm -f /tmp/pre_check.db
 ```
+
+- 已有实例：2026-12-16 多租户账号体系上线前生成 `/opt/zb2027/backups/pre-accounts-20261216-161909.db.gz`。
+- 升级失败要回滚时，按 §8.5 用这份 `pre-*` 快照恢复（先恢复数据库，再回滚代码，顺序不能反）。
+
+### 8.5 恢复操作（完整步骤）
+
+**第 1 步 · 校验快照（只读，不碰正式库）**
+
+```bash
+SNAP=/opt/zb2027/backups/db-<时间戳>.db.gz     # 或 pre-*.db.gz / 手工快照
+gzip -t "$SNAP"                                  # 压缩完整性
+gzip -dc "$SNAP" > /tmp/restore-check.db
+sqlite3 /tmp/restore-check.db "PRAGMA integrity_check;"   # 必须 ok
+sqlite3 /tmp/restore-check.db "select count(*) from questions; select count(*) from knowledge_nodes;"
+rm -f /tmp/restore-check.db
+```
+
+**第 2 步 · 停服务并保留当前现场**
+
+```bash
+cd /opt/zb2027
+docker compose stop app
+TS=$(date +%Y%m%d-%H%M%S)
+cp -a data/app.db "data/app.db.before-restore-$TS" 2>/dev/null || true
+cp -a data/app.db-wal "data/app.db.before-restore-$TS-wal" 2>/dev/null || true
+cp -a data/app.db-shm "data/app.db.before-restore-$TS-shm" 2>/dev/null || true
+```
+
+**第 3 步 · 覆盖恢复**
+
+```bash
+gzip -dc "$SNAP" > data/app.db
+rm -f data/app.db-wal data/app.db-shm      # 必须删伴随文件，避免旧 WAL 污染
+chown 1000:1000 data/app.db                # 容器内 appuser UID=1000
+```
+
+**第 4 步 · 启动并验证**
+
+```bash
+cd /opt/zb2027
+docker compose start app
+docker compose ps
+curl -s http://127.0.0.1:8000/api/health          # 应返回 status ok
+docker compose logs --tail 50 app                  # 看启动/迁移日志
+sqlite3 data/app.db "PRAGMA integrity_check; select 'users='||count(*) from users; select 'questions='||count(*) from questions;"
+```
+
+> 如果恢复的是旧版本快照，启动时 `ensure_schema()` 会自动补齐新列/索引/新表（只增不改）。恢复后所有设备可能需要重新登录（会话票/密钥可能不匹配）。
+
+### 8.6 实际恢复验证（演练）记录
+
+**演练日期**：2026-12-16 · **环境**：线上服务器 `/tmp/zb_restore_drill`（隔离目录，**不触碰** `/opt/zb2027/data/app.db`）
+
+```bash
+# 实际执行的核心命令（副本演练）
+mkdir -p /tmp/zb_restore_drill
+gzip -t /opt/zb2027/backups/pre-accounts-20261216-161909.db.gz
+gzip -dc /opt/zb2027/backups/pre-accounts-20261216-161909.db.gz > /tmp/zb_restore_drill/drill.db
+sqlite3 /tmp/zb_restore_drill/drill.db "PRAGMA integrity_check;"
+sqlite3 /tmp/zb_restore_drill/drill.db "select count(*) from questions; select count(*) from knowledge_nodes; select count(*) from subjects;"
+rm -rf /tmp/zb_restore_drill
+```
+
+**实测结果**：`gzip` 完整性 ok；`PRAGMA integrity_check` = `ok`；表数 29（迁移前快照）；`questions=2333`、`knowledge_nodes=85`、`subjects=4`；临时文件已清理。
+**结论**：备份可正常解压并通过 SQLite 完整性检查，恢复路径可行。**这是副本演练，不是生产正式恢复**；正式恢复操作需另行确认后按 §8.5 执行。
+
+**建议**：每月或每次大版本前抽检最新备份（`gzip -t` + 在 `/tmp` 解压跑 `integrity_check`）；抽检不要改动正式库。
+
+### 8.7 恢复失败 / 异常处理
+
+| 现象 | 处理方式 |
+|---|---|
+| `gzip -t` 失败（快照损坏） | 弃用该快照，改用上一个时间点的 `db-*.db.gz` 或应用层 `data/backups/app-*.db`；选好后同样先 `integrity_check` |
+| `PRAGMA integrity_check` 不 ok | 弃用该快照换更早一份；若所有备份都损坏，可尝试 `sqlite3 <坏库> ".recover"` 尽力导出到新库（可能部分数据缺失，需评估），切勿直接覆盖原文件前不保留副本 |
+| 恢复后服务起不来 | `docker compose logs --tail 100 app` 看错误；先回滚到恢复前状态：停服务 → 把 `data/app.db.before-restore-<TS>` 换回 `data/app.db`（并清 `-wal`/`-shm`）→ 启动 → 确认恢复原状后再排查原因 |
+| 恢复后数据不是预期的（时间点不对/缺少近期数据） | 不要继续写库；停服务后重新选正确时间点快照，按 §8.5 重来；当前文件先保留为 `before-restore-*` |
+| 误删单条数据 / 单表异常 | 停服务，从最近快照复制到 `/tmp`，用 `sqlite3 /tmp/restore.db` 或 Python 脚本按 id 查询后导回正式库（先备份当前库）；严禁在正式库上直接试错 |
+| 磁盘满 / 备份写失败 | 查 `tail /opt/zb2027/logs/backup.log` 与 `df -h`；清理旧的手动快照/大文件后重跑 `backup.sh`，确认最新快照生成成功 |
+
+> 所有恢复动作前都先保留当前 `app.db` 与 `-wal`/`-shm`（时间戳命名）；确认恢复成功并观察一段时间后，再清理 `before-restore-*` 旧文件，避免不可逆数据丢失。
 
 ---
 

@@ -331,4 +331,41 @@ ai_threads / ai_messages ─── ai_usage_logs（调用流水，独立记录�
 
 ## 6. 备份与恢复
 
-见 [DEPLOYMENT.md §备份与恢复](DEPLOYMENT.md)。要点：用 `sqlite3 .backup()` 生成一致性快照（不是 `cp`，因为要正确处理 WAL），cron 每天 03:30 执行，保留 30 天。
+> 完整操作手册（备份机制、保留周期、恢复步骤、演练记录、失败处理）见 [DEPLOYMENT.md §8](DEPLOYMENT.md)。这里只列与数据相关的要点。
+
+### 6.1 备份对象
+
+| 对象 | 本地开发路径 | 生产路径 | 说明 |
+|---|---|---|---|
+| SQLite 数据库 | `backend/data/app.db` | `/opt/zb2027/data/app.db`（容器内 `/app/data/app.db`） | WAL 模式，伴随 `app.db-wal` / `app.db-shm` |
+| 上传资料 | `backend/data/uploads/` | `/opt/zb2027/data/uploads/` | 应用文件，系统层每周日归档 |
+| 应用层快照 | `backend/data/backups/app-*.db` | `/opt/zb2027/data/backups/app-*.db` | 应用自动/手动快照 |
+| 系统层快照 | — | `/opt/zb2027/backups/db-*.db.gz` | cron 每日备份 |
+
+**关键规则**：WAL 模式下不要用 `cp app.db` 备份或恢复，会拿到不一致数据。必须用 `sqlite3 .backup` / SQLite `Connection.backup()`（`app/services/backup.py` 与 `deploy/backup.sh` 都已这样实现）。恢复时还必须删除旧的 `-wal` / `-shm` 文件。
+
+### 6.2 自动备份与保留周期
+
+| 层 | 触发方式 | 命名 | 保留 |
+|---|---|---|---|
+| 应用层（`services/backup.py`） | 服务启动时 `maybe_auto()`：距上次自动快照超过 24 小时补一份；设置页可手动「立即备份」 | `data/backups/app-YYYYmmdd-HHMMSS-auto.db` / `-manual.db` | 自动 7 份、手动 20 份（`KEEP_AUTO=7` / `KEEP_MANUAL=20`，超出自动清理） |
+| 系统层（`deploy/backup.sh`） | cron `/etc/cron.d/zb2027-backup` 每天 **03:30**（日志 `/opt/zb2027/logs/backup.log`） | `backups/db-YYYYmmdd-HHMMSS.db.gz`（`chmod 600`） | **30 天**（`find -mtime +30 -delete`） |
+| 系统层 · 上传资料 | 每周日且 `uploads/` 非空 | `backups/uploads-YYYYmmdd-HHMMSS.tar.gz` | **8 周**（56 天） |
+
+> 手动命名的快照（如迁移前的 `pre-accounts-20261216-161909.db.gz`）**不匹配自动清理规则**，需要人工按需清理。
+
+### 6.3 迁移前备份（强制）
+
+任何升级/迁移（含启动时 `ensure_schema()` 自动补列、唯一约束重建）前先做一份快照，并校验通过后再继续。2026-12-16 多租户上线前已在生产生成 `backups/pre-accounts-20261216-161909.db.gz`。命令见 `DEPLOYMENT.md §8.4`。
+
+### 6.4 恢复与失败处理
+
+**恢复摘要**（完整步骤见 `DEPLOYMENT.md §8.5`）：
+
+1. 先在 `/tmp` 解压快照，确认 `gzip -t` 与 `PRAGMA integrity_check` 为 `ok`——**不在正式库上试**；
+2. 停服务 `docker compose stop app`；把现有 `app.db` 与 `-wal`/`-shm` 以时间戳备份保留（故障现场）；
+3. 解压快照覆盖 `app.db` → 删除旧 `-wal`/`-shm` → `chown 1000:1000 data/app.db`；
+4. 启动服务，核对 `/api/health`、日志与关键表行数（`users`、`questions`、`knowledge_nodes`）；
+5. 恢复失败（快照损坏 / 恢复后起不来 / 数据不对）→ 换上一份快照，或把 `before-restore-*` 换回原位先回到恢复前状态，再排查。详见 `DEPLOYMENT.md §8.7`。
+
+**恢复演练记录（2026-12-16）**：在线上服务器 `/tmp/zb_restore_drill` 解压 `pre-accounts-20261216-161909.db.gz` 副本验证：`gzip -t` ok、`PRAGMA integrity_check` ok、29 张表、`questions=2333`、`knowledge_nodes=85`、`subjects=4`；演练后已清理临时文件。**这是副本演练，未对正式库做任何破坏性操作。**

@@ -35,7 +35,7 @@ cd frontend && npm run dev  # http://localhost:5173，Vite 反代 /api 到 8000
 
 ```bash
 # 后端测试
-cd backend && python -m pytest -q           # 84 个用例
+cd backend && python -m pytest -q           # 89 个用例
 python -m pytest tests/test_tenancy.py -q   # 只跑多租户隔离
 
 # 前端
@@ -60,10 +60,11 @@ npm run typecheck    # TypeScript 类型检查
 | `test_exam.py` | 模拟考试组卷/作答/交卷 |
 | `test_vocab.py` | 词书/背词/SM-2/错词 |
 | `test_z_ai.py` / `test_zz_ai_import.py` | AI 模块与自定义模型导入 |
+| `test_migration.py` | 旧库升级：补列、复合唯一约束无损重建、幂等、新约束生效 |
 
 - 测试用独立临时库（`tests/conftest.py`），不污染生产数据。
 - 测试用 `TestClient` 走真实 HTTP，验证中间件 ContextVar 是否传到 ORM（多租户的关键风险点）。
-- 当前基线：**84 passed**（2026-12-16，多租户改造后）。
+- 当前基线：**89 passed**（2026-12-16，v0.3.1 安全修复后）。更详细的框架、覆盖范围与未覆盖项见 [TESTING.md](TESTING.md)。
 
 ---
 
@@ -137,7 +138,7 @@ npm run typecheck    # TypeScript 类型检查
 
 | 项 | 说明 |
 |---|---|
-| 未用 Git | 根目录无 `.git`，无版本历史（见 §5 建议） |
+| 用 Git | 已初始化 `main` 分支并打 `v0.3.0` 基线 tag，远程仓库待创建 |
 | 前端单包 1.8MB | 未做路由级 code-split；gzip 后约 600KB，可用但偏大 |
 | 备份无一键回滚 | WAL 下直接替换正在使用的文件不稳；需按 DEPLOYMENT.md §7.1 手动停服恢复 |
 | `frontend_built:false` | `/api/health` 显示此项为 false 是**预期**（容器内无 dist，静态由宿主 Nginx 提供），不影响使用 |
@@ -148,20 +149,20 @@ npm run typecheck    # TypeScript 类型检查
 
 ---
 
-## 5. 版本管理建议（项目当前缺失）
+## 5. 版本管理（Git）
 
-项目尚未使用 Git。强烈建议接手后执行：
+项目已使用 Git 管理（`main` 分支，`core.autocrlf=false`）：
 
 ```bash
-cd 项目根目录
-git init
-# 确认 .gitignore 已排除：.env、backend/data、backend/logs、node_modules、
-#   frontend/dist（如需版本化可去掉）、*.zip、__pycache__
-git add .
-git commit -m "chore: 初始化版本管理（多租户 v0.3.0 基线）"
+git status --short          # 当前改动
+git log --oneline -10       # 最近提交
+git tag --list              # v0.3.0（业务基线）、v0.3.1（维护加固）
+git push -u origin main --tags   # 需先在 GitHub 创建私有仓库（origin 已配置地址）
 ```
 
-后续每次改动先提交再部署，配合 `docs/CHANGELOG.md` 记录版本，就能追溯每次上线。
+- `.gitignore` 已排除 `.env`、`backend/data`、`backend/logs`、`backups`、`certs`、`node_modules`、`frontend/dist`、`*.pem`、`*.key`、`*.sqlite*`、`*.zip` 等；**不要用 `git add -f` 绕过**。
+- 后续每次改动先提交再部署，配合 `docs/CHANGELOG.md` 记录版本；接手流程与红线见 [AGENT_GUIDE.md](AGENT_GUIDE.md)。
+- 远程 `origin` 指向私有仓库，**严禁**把仓库改为公开或推送任何密钥 / 用户数据。
 
 ---
 

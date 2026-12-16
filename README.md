@@ -10,14 +10,18 @@
 
 | 文档 | 内容 | 适合谁 |
 |---|---|---|
+| **[docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md)** | **AI Agent 接手工作流（11 步）、红线、禁止事项、交付清单** | 所有接手者先读 |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | 架构、技术栈、目录结构、前后端与数据库关系、请求链路、多租户设计 | 所有接手者必读 |
-| **[docs/DATABASE.md](docs/DATABASE.md)** | 32 张表结构、数据关系、归属模型、迁移机制 | 改数据层前必读 |
+| **[docs/DATABASE.md](docs/DATABASE.md)** | 32 张表结构、数据关系、归属模型、迁移机制、备份恢复 | 改数据层前必读 |
 | **[docs/API.md](docs/API.md)** | 131 个接口的路径、方法、用途、鉴权约定 | 改前后端接口时查阅 |
-| **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** | Docker 配置、服务器部署/更新/回滚、环境变量、备份恢复、证书 | 运维与上线 |
+| **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** | Docker 配置、服务器部署/更新/回滚、环境变量、自动备份与恢复演练、证书 | 运维与上线 |
 | **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** | 本地开发、测试、编码约定、已实现/未实现功能、已知问题 | 日常开发 |
+| **[docs/TESTING.md](docs/TESTING.md)** | 测试框架、命令、覆盖范围、未覆盖清单、提交前检查清单 | 改代码前后 |
+| **[docs/SECURITY.md](docs/SECURITY.md)** | 权限边界、多租户隔离、密钥保护、越权检查、生产加固、审计结论 | 涉及权限/安全必读 |
+| **[docs/AI_COST_MANAGEMENT.md](docs/AI_COST_MANAGEMENT.md)** | 模型与单价、token 成本核算、用户消费口径、计费规划（未实现）、换供应商 | 改 AI / 计费 |
 | **[docs/CHANGELOG.md](docs/CHANGELOG.md)** | 版本演进历史 | 了解来龙去脉 |
 
-> **版本管理现状**：截至 2026-12-16，项目**尚未使用 Git**（根目录无 `.git`）。当前源码包版本为 **v0.3.0**。建议接手后第一时间 `git init`（见 [DEVELOPMENT.md](docs/DEVELOPMENT.md) §版本管理建议）。
+> **版本管理现状**：项目已使用 Git（`main` 分支，`core.autocrlf=false`），`v0.3.0` 为业务基线 tag，最新维护版本 `v0.3.1`。`.env`、`data/`、`logs/`、`backups/`、`certs/`、`dist/` 等已由 `.gitignore` 排除。远程 `origin` 已配置为 GitHub 私有仓库地址，需仓库创建后执行 `git push -u origin main --tags`。提交前请阅读 [AGENT_GUIDE.md](docs/AGENT_GUIDE.md)。
 
 历史专题文档在 `docs/` 下（`00`~`12`，如 `07-AI智能解题模块.md`、`11-阿里云ECS部署完成报告.md`、`12-多租户账号体系上线报告.md`），可作补充参考。
 
@@ -83,4 +87,4 @@ cd frontend && npm run dev                                            # 终端 2
 
 ---
 
-> 本 README 是文档入口。接手开发请从 `docs/ARCHITECTURE.md` 起手，配合 `docs/DEVELOPMENT.md` 了解功能边界与已知问题。
+> 本 README 是文档入口。接手开发请先读 `docs/AGENT_GUIDE.md` 的工作流与红线，再从 `docs/ARCHITECTURE.md` 起手，配合 `docs/DEVELOPMENT.md` 了解功能边界与已知问题。

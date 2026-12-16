@@ -23,7 +23,7 @@
 | 加密 | cryptography | Fernet + HKDF，加密用户导入的 API Key |
 | 前端 | React 18 + TypeScript | `react-router-dom` v6、`zustand` 状态管理 |
 | 构建 | Vite 5 | `tailwindcss` 3、`echarts` 图表、`react-markdown` + katex |
-| 测试 | pytest | 后端 84 个用例（含多租户端到端） |
+| 测试 | pytest | 后端 89 个用例（含多租户与迁移测试） |
 | 部署 | Docker + 宿主 Nginx | app 容器限 640MB / 1.5 CPU，Nginx 负责 TLS 与静态资源 |
 
 ---
@@ -56,7 +56,7 @@
 │   │   ├── services/              # 业务逻辑（AI、判分、复习、规划、账号、备份…）
 │   │   └── utils/                 # code_runner（gcc 判分）/ question_import
 │   ├── scripts/                   # 运维脚本（set_admin / 导入题库 / 重置 PIN / 造演示数据）
-│   ├── tests/                     # pytest 测试（12 个测试文件）
+│   ├── tests/                     # pytest 测试（11 个测试文件，89 个用例）
 │   ├── data/                      # 运行时数据（app.db、backups、uploads；不入库）
 │   └── logs/                      # 运行日志（不入库）
 │
