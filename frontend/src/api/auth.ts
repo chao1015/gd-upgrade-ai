@@ -1,0 +1,33 @@
+import { api } from './client'
+
+export interface AuthUser {
+  id: number
+  username: string
+  nickname: string
+  role: 'admin' | 'user'
+}
+
+export interface AuthStatus {
+  mode: 'account'
+  enabled: boolean
+  authed: boolean
+  user: AuthUser | null
+  has_users: boolean
+  pin_min_len: number
+}
+
+export const authApi = {
+  status: () => api.get<AuthStatus>('/auth/status'),
+  me: () => api.get<AuthUser>('/auth/me'),
+  register: (username: string, password: string, nickname?: string) =>
+    api.post<{ ok: boolean; user: AuthUser }>('/auth/register', {
+      username,
+      password,
+      ...(nickname ? { nickname } : {}),
+    }),
+  login: (username: string, password: string) =>
+    api.post<{ ok: boolean; mode: string; user: AuthUser }>('/auth/login', { username, password }),
+  logout: () => api.post<{ ok: boolean }>('/auth/logout'),
+  changePassword: (current_password: string, new_password: string) =>
+    api.post<{ ok: boolean }>('/auth/password', { current_password, new_password }),
+}

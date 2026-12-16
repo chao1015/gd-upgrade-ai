@@ -1,0 +1,259 @@
+# API 接口清单
+
+> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **131 个端点**，分 15 个模块。
+> 本地开发文档：`http://127.0.0.1:8000/docs`（FastAPI 自动生成 Swagger）。
+> 配套：[ARCHITECTURE.md](ARCHITECTURE.md)、[DATABASE.md](DATABASE.md)。
+
+---
+
+## 0. 通用约定
+
+- **协议**：HTTP JSON；请求头 `Content-Type: application/json`（上传接口为 `multipart/form-data`）。
+- **鉴权**：除白名单外，所有 `/api/*` 需要登录 Cookie `zb_session`。未登录返回 `401 {"detail":"请先登录"}`。
+  - 白名单：`/api/health`、`/api/auth/status`、`/api/auth/login`、`/api/auth/register`。
+  - `/api/admin/*` 用独立 Cookie `zb_admin` 校验（管理后台）。
+- **多租户**：普通账号自动只访问自己的个人数据 + 管理员全局内容；管理员看全部（无需在接口传 user id）。
+- **错误**：`4xx` 时响应体 `{"detail": "..."}`，前端 `client.ts` 统一解析成中文提示。
+- **权限标记**：下文个别接口标注「管理员」表示普通账号调用会被拒（403）。
+
+---
+
+## 1. 认证与账号 `/api/auth`（8）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/auth/status` | 获取当前登录态：`{mode,enabled,authed,user,has_users,pin_min_len}`；前端门禁据此渲染 |
+| POST | `/auth/register` | 注册；首个账号自动成为管理员。body `{username,password,nickname?}` |
+| POST | `/auth/login` | 登录。body `{username,password}`；兼容旧 `{pin}` |
+| POST | `/auth/logout` | 退出（清除 `zb_session` / `zb_admin` Cookie） |
+| GET | `/auth/me` | 当前用户信息 `{id,username,nickname,role}` |
+| POST | `/auth/password` | 修改密码 `{current_password,new_password}`；改后旧票失效 |
+| POST | `/auth/pin` | 【兼容】设置/修改旧 PIN |
+| DELETE | `/auth/pin` | 【兼容】关闭旧 PIN |
+
+## 2. 管理后台 `/api/admin`（5，独立 `zb_admin`）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/admin/status` | 管理后台登录态 |
+| POST | `/admin/login` | 管理员登录（访问统计页专用，独立于用户账号） |
+| POST | `/admin/logout` | 管理员退出 |
+| POST | `/admin/password` | 修改管理员密码 |
+| GET | `/admin/overview` | 访问统计总览：在线/今日设备/请求数、按天趋势、设备列表 |
+
+## 3. 系统 `/api`（9，无模块前缀）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/health` | 健康检查（状态/DB/版本/gcc/前端构建/AI 配置） |
+| GET | `/system/lan` | 局域网访问地址与二维码链接信息 |
+| GET | `/system/qr` | 把任意 URL 画成 SVG 二维码（`?text=`） |
+| GET | `/config` | 读取配置（考试/目标/判分/AI，按账号合并） |
+| PUT | `/config` | 修改配置；`exam`/`goal` 按账号，`grading` 仅管理员，`ai` 段拒绝（走 .env） |
+| POST | `/config/ai/probe` | AI 连通性探活 |
+| GET | `/system/backups` | 备份文件列表 |
+| POST | `/system/backup` | 立即生成快照 |
+| GET | `/system/backups/{name}` | 下载指定备份 |
+
+## 4. 科目 `/api/subjects`（5）
+
+| 方法 | 路径 | 用途 | 备注 |
+|---|---|---|---|
+| GET | `/subjects` | 科目列表（含掌握度聚合） | |
+| POST | `/subjects` | 新建科目 | 管理员 |
+| PATCH | `/subjects/{id}` | 修改科目 | 管理员 |
+| DELETE | `/subjects/{id}` | 删除科目 | 管理员 |
+| GET | `/subjects/{id}/tree` | 该科目的完整知识点树（带个人掌握度叠加） | |
+
+## 5. 知识点 `/api/knowledge`（5）
+
+| 方法 | 路径 | 用途 | 备注 |
+|---|---|---|---|
+| GET | `/knowledge` | 知识点列表（`?subject_id=&level=`） | |
+| POST | `/knowledge` | 新建知识点 | 管理员 |
+| PATCH | `/knowledge/{id}` | 修改；普通账号仅可改 `mastery`/`status` | |
+| DELETE | `/knowledge/{id}` | 删除知识点 | 管理员 |
+| POST | `/knowledge/reorder` | 重排知识点顺序 | 管理员 |
+
+## 6. 题库 `/api/questions`（9）
+
+| 方法 | 路径 | 用途 | 备注 |
+|---|---|---|---|
+| GET | `/questions` | 分页列表/筛选（`?subject_id=&type=&keyword=&page=&size=`） | |
+| POST | `/questions` | 新建题目（个人私有） | |
+| GET | `/questions/template.csv` | 下载导入模板 | |
+| POST | `/questions/import-file` | 上传 CSV/Excel 导入 | multipart |
+| GET | `/questions/{id}` | 题目详情 | |
+| PATCH | `/questions/{id}` | 修改题目 | 仅本人/管理员 |
+| DELETE | `/questions/{id}` | 删除题目 | 仅本人/管理员 |
+| POST | `/questions/import` | 文本批量导入 | |
+| GET | `/questions/export/all` | 导出（`?subject_id=`） | |
+
+## 7. 刷题 `/api/practice`（7）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/practice/sessions` | 发起练习会话（按科目/题型/数量组卷） |
+| GET | `/practice/sessions` | 会话列表 |
+| GET | `/practice/sessions/{id}` | 会话详情（含题目） |
+| POST | `/practice/sessions/{id}/answer` | 提交单题作答（自动判分） |
+| POST | `/practice/sessions/{id}/self-rating` | 主观题自评 |
+| POST | `/practice/sessions/{id}/finish` | 结束会话（汇总成绩） |
+| POST | `/practice/code/run` | 运行编程题代码（gcc 判分） |
+
+## 8. 错题本 `/api/mistakes`（5）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/mistakes` | 错题列表/筛选 |
+| POST | `/mistakes` | 加入错题 |
+| PATCH | `/mistakes/{id}` | 更新错题（状态/备注/原因） |
+| DELETE | `/mistakes/{id}` | 删除错题 |
+| GET | `/mistakes/stats/by-node` | 按知识点统计错题分布 |
+
+## 9. 复习 `/api/review`（4）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/review/due` | 今日到期复习项 |
+| GET | `/review/count` | 到期数量 |
+| POST | `/review/{id}/rate` | 评分复习（SM-2 更新间隔/简易度） |
+| POST | `/review/enqueue` | 手动加入复习队列 |
+
+## 10. 学习计划 `/api/plans`（11）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/plans/today` | 今日任务 |
+| GET | `/plans/week` | 一周任务（日历） |
+| GET | `/plans/monthly` | 月度视图 |
+| POST | `/plans/generate` | 按目标/掌握度自动生成计划 |
+| POST | `/plans/tasks` | 手动新建任务 |
+| PATCH | `/plans/tasks/{id}` | 修改任务 |
+| POST | `/plans/tasks/{id}/timer/start` | 开始任务计时 |
+| POST | `/plans/tasks/{id}/timer/stop` | 停止计时（累加实际时长） |
+| POST | `/plans/tasks/{id}/complete` | 完成任务（推进知识点掌握度） |
+| POST | `/plans/tasks/{id}/skip` | 跳过任务 |
+| DELETE | `/plans/tasks/{id}` | 删除任务 |
+
+## 11. 模拟考试 `/api/exams`（10）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/exams/suggest` | 智能组卷建议（按科目/分值/时长） |
+| POST | `/exams` | 创建考试 |
+| GET | `/exams` | 考试列表 |
+| GET | `/exams/{id}` | 考试详情 |
+| POST | `/exams/{id}/start` | 开始考试 |
+| POST | `/exams/{id}/answer` | 作答 |
+| POST | `/exams/{id}/submit` | 交卷（自动判客观题、生成报告） |
+| POST | `/exams/{id}/abandon` | 弃考 |
+| POST | `/exams/{id}/subjective` | 主观题人工评分 |
+| DELETE | `/exams/{id}` | 删除考试 |
+
+## 12. 学习记录 `/api/study`（4）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/study/sessions` | 记录一段学习时长 |
+| GET | `/study/sessions` | 学习记录列表 |
+| DELETE | `/study/sessions/{id}` | 删除记录 |
+| GET | `/study/summary` | 学习时长汇总 |
+
+## 13. 统计 `/api/stats`（2）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/stats/dashboard` | 仪表盘数据（倒计时、今日任务、学习趋势、薄弱知识点等） |
+| GET | `/stats/overview` | 统计数据（`?days=7~180`） |
+
+## 14. AI 智能学习与解题 `/api/ai`（15）
+
+| 方法 | 路径 | 用途 | 备注 |
+|---|---|---|---|
+| GET | `/ai/models` | 当前可用模型清单（掩码，不含密钥） | |
+| GET | `/ai/custom-models` | 已导入模型列表 + 服务商/预设项 | |
+| POST | `/ai/custom-models` | 导入一个 API（密钥加密落库） | |
+| PATCH | `/ai/custom-models/{id}` | 修改导入模型 | 仅本人/管理员 |
+| DELETE | `/ai/custom-models/{id}` | 删除模型 | 仅本人/管理员 |
+| POST | `/ai/custom-models/{id}/probe` | 用已存密钥探活 | |
+| PUT | `/ai/settings` | 全局默认/备用/视觉模型、每日额度 | 管理员 |
+| GET | `/ai/usage` | 用量与费用统计（`?days=`） | |
+| POST | `/ai/solve` | 智能解题（题目或临时题） | |
+| POST | `/ai/threads/{id}/messages` | 会话内连续追问 | |
+| GET | `/ai/threads` | 对话会话列表 | |
+| GET | `/ai/threads/{id}` | 会话详情（含消息） | |
+| DELETE | `/ai/threads/{id}` | 删除会话 | |
+| POST | `/ai/mistake-analysis` | 错题智能分析 | |
+| POST | `/ai/ocr` | 图片识题（OCR + AI） | multipart |
+
+## 15. 英语单词 `/api/vocab`（32，最大模块）
+
+**词书与单词**
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/vocab/books` | 词书列表 |
+| POST | `/vocab/books` | 新建词书（个人私有） |
+| GET | `/vocab/books/{id}` | 词书详情 |
+| PATCH | `/vocab/books/{id}` | 修改词书 |
+| DELETE | `/vocab/books/{id}` | 删除词书 |
+| GET | `/vocab/books/{id}/words` | 单词列表 |
+| POST | `/vocab/words` | 新增单词 |
+| PATCH | `/vocab/words/{id}` | 修改单词 |
+| DELETE | `/vocab/words/{id}` | 删除单词 |
+| POST | `/vocab/words/{id}/favorite` | 收藏/取消收藏 |
+
+**导入导出**
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/vocab/import/template` | 导入模板 |
+| POST | `/vocab/import/preview` | 预览解析结果 |
+| POST | `/vocab/import/commit` | 确认导入 |
+| GET | `/vocab/books/{id}/export` | 导出词书（`?format=csv/json/...`） |
+
+**学习与复习**
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/vocab/study/queue` | 生成今日背词队列 |
+| GET | `/vocab/study/plan` | 学习计划 |
+| POST | `/vocab/study/answer` | 背词作答（SM-2 更新进度） |
+
+**错词本**
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/vocab/mistakes` | 错词列表 |
+| POST | `/vocab/mistakes/{id}/master` | 标记掌握 |
+| PATCH | `/vocab/mistakes/{id}` | 修改错词 |
+| DELETE | `/vocab/mistakes/{id}` | 删除错词 |
+| POST | `/vocab/mistakes/retest` | 错词重测 |
+
+**设置 / AI / 统计**
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/vocab/settings` | 背词设置（每日新词/复习上限） |
+| PUT | `/vocab/settings` | 修改背词设置 |
+| POST | `/vocab/words/{id}/ai/{kind}` | 生成单词 AI 笔记（助记/例句等） |
+| GET | `/vocab/words/{id}/ai-notes` | 单词 AI 笔记列表 |
+| POST | `/vocab/words/{id}/ai-notes` | 手动新增笔记 |
+| PUT | `/vocab/ai-notes/{id}` | 修改笔记 |
+| DELETE | `/vocab/ai-notes/{id}` | 删除笔记 |
+| GET | `/vocab/stats/overview` | 背词统计总览 |
+| GET | `/vocab/stats/daily` | 每日背词趋势 |
+
+> 以上 32 个路径与 `api/v1/vocab.py` 的路由装饰器逐一对应。接口若有增删，以源码为准：
+> `grep -nE "@router\.(get|post|put|patch|delete)" backend/app/api/v1/vocab.py`。
+
+---
+
+## 16. 接口核对方法
+
+文档可能随版本演进滞后，接手者应随时以源码为权威来源核对：
+
+```bash
+# 列出所有路由（方法 + 路径）
+cd backend
+grep -rnE "@router\.(get|post|put|patch|delete)\(" app/api/v1/*.py
+
+# 启动后在 Swagger UI 交互查看
+# http://127.0.0.1:8000/docs
+```

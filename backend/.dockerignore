@@ -1,0 +1,20 @@
+# 不进镜像的文件（密钥、数据、测试、缓存、本机工具）
+.env
+.env.*
+!.env.example
+data/
+logs/
+tests/
+tools/
+scripts/
+# 只放行两个运维脚本进镜像：设置管理员账号、导入访问日志
+!scripts/set_admin.py
+!scripts/import_access_log.py
+.pytest_cache/
+**/__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-wal
+*.db-shm
+*.log

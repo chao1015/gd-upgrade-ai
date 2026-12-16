@@ -1,0 +1,31 @@
+# 2027 广东专升本 AI 备考系统 —— 单机生产编排（宿主 Nginx + 容器内 app）
+# 用法（在 /opt/zb2027 下）：
+#   docker compose up -d --build      首次启动 / 更新后重启
+#   docker compose ps                 查看状态
+#   docker compose logs -f app        看后端日志
+# 说明：Nginx 直接装在宿主机（apt），负责 TLS(8443) + 静态 dist + 反代 /api -> 127.0.0.1:8000；
+#       app 只绑定回环地址 127.0.0.1:8000，公网无法直连 8000 端口。
+
+services:
+  app:
+    build:
+      context: ./backend
+    image: zb2027-app:local
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    ports:
+      - "127.0.0.1:8000:8000"
+    mem_limit: 640m
+    cpus: 1.5
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
