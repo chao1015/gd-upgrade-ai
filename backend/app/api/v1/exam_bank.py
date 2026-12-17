@@ -1,9 +1,11 @@
-"""历年真题资料库（阶段一：试卷/文件上传、权限、原始文件安全、存储抽象、审计）。
+"""历年真题资料库（阶段一：底座；阶段二：原文提取 + AI 拆题 + 候选审核）。
 
 全部接口仅业务管理员可用（`tenancy.require_admin()`）：普通账号 403、未登录 401。
-阶段一只负责「底座」：试卷元数据（来源/版权/发布状态默认 pilot）、题目卷/答案卷
-上传与校验、鉴权流式读取（记录下载审计）、归档/软删（审计不可删）、存储用量。
-解析/候选/审核/转正/发布/统计在后续阶段实现。
+- 阶段一：试卷元数据（来源/版权/发布状态默认 pilot）、题目卷/答案卷上传与校验、
+  鉴权流式读取（记录下载审计）、归档/软删（审计不可删）、存储用量。
+- 阶段二：解析批次（`POST /papers/{id}/parse`、解析状态/批次列表）、AI 拆题与
+  答案卷匹配（服务 `services/exam_parse.py`）、候选题列表/详情/编辑/忽略（写修订审计）。
+  候选题只留在待审池，绝不自动写入正式 `questions`；查重/核定答案/转正/发布/统计在阶段三及以后。
 """
 
 from __future__ import annotations
@@ -13,10 +15,21 @@ import uuid
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import tenancy
@@ -27,6 +40,7 @@ from app.models import (
     ExamPaper,
     ExamPaperFile,
     ExamPaperPage,
+    KnowledgeNode,
     ParseBatch,
     ParseQualityReview,
     Question,
@@ -36,6 +50,13 @@ from app.models import (
 from app.models.exam_bank import CandidateRevision
 from app.schemas.exam_bank import (
     AuditOut,
+    BatchListOut,
+    BatchOut,
+    CandidateDetailOut,
+    CandidateListOut,
+    CandidateOut,
+    CandidateRejectIn,
+    CandidateUpdate,
     DeleteOut,
     FilesUploadOut,
     PagesOut,
@@ -44,16 +65,21 @@ from app.schemas.exam_bank import (
     PaperMetaIn,
     PaperOut,
     PaperUpdate,
+    ParseIn,
+    ParseStartOut,
+    ParseStatusOut,
     StorageOut,
     UploadResult,
 )
-from app.services import accounts, exam_audit, storage as storage_service
+from app.services import accounts, ai as ai_service, exam_audit, storage as storage_service
+from app.services import exam_parse
 from app.services.exam_bank import (
     UploadValidationError,
     detect_file_kind,
     ext_of,
     sanitize_filename,
 )
+from app.services.question_dedupe import compute_question_hashes
 
 router = APIRouter(prefix="/exam-bank", tags=["exam-bank"])
 
@@ -684,3 +710,473 @@ def storage_overview(db: Session = Depends(get_db)) -> StorageOut:
         paper_count=paper_count,
         file_count=file_count,
     )
+
+
+# ===========================================================================
+# 阶段二：解析批次 / 候选题审核
+# ===========================================================================
+
+_PARSE_RUNNING = ("queued", "running")
+_FIELD_FLAGS = ("选项缺失", "分值缺失", "难度未标注", "知识点未标注", "低置信", "题型未识别")
+
+
+def _ensure_not_parsing(db: Session, paper_id: int) -> None:
+    """解析运行期间冻结该卷候选审核操作（方案 §11.5.2）。"""
+    running = db.scalar(
+        select(ParseBatch.id).where(
+            ParseBatch.paper_id == paper_id, ParseBatch.status.in_(_PARSE_RUNNING)
+        )
+    )
+    if running:
+        raise HTTPException(409, "试卷解析中，候选审核操作已冻结，请等待解析完成")
+
+
+def _batch_out(batch: ParseBatch) -> BatchOut:
+    return BatchOut.model_validate(batch)
+
+
+def _candidate_out(cand: QuestionCandidate, batch: ParseBatch | None) -> CandidateOut:
+    out = CandidateOut.model_validate(cand)
+    out.batch_is_current = bool(batch and batch.is_current)
+    return out
+
+
+def _current_batch_ids(db: Session, batch_ids: set[int]) -> set[int]:
+    if not batch_ids:
+        return set()
+    rows = db.execute(
+        select(ParseBatch.id).where(ParseBatch.id.in_(batch_ids), ParseBatch.is_current.is_(True))
+    ).all()
+    return {int(r[0]) for r in rows}
+
+
+def _recompute_candidate_flags(cand: QuestionCandidate) -> list[str]:
+    """按当前字段重算「字段类」flag；答案/原文类 flag 保持（需核定/转正流程处理）。"""
+    flags = [f for f in (cand.review_flags or []) if f not in _FIELD_FLAGS]
+    if cand.question_type == "unknown":
+        flags.append("题型未识别")
+    if cand.question_type in ("single", "multiple") and (
+        not cand.options or len(cand.options) < 2
+    ):
+        flags.append("选项缺失")
+    if cand.score is None:
+        flags.append("分值缺失")
+    if cand.difficulty is None:
+        flags.append("难度未标注")
+    if not cand.node_ids:
+        flags.append("知识点未标注")
+    if cand.confidence == "low":
+        flags.append("低置信")
+    return list(dict.fromkeys(flags))
+
+
+@router.post("/papers/{paper_id}/parse", response_model=ParseStartOut, status_code=202)
+async def start_parse(
+    paper_id: int,
+    payload: ParseIn,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> ParseStartOut:
+    """触发解析批次（后台执行）：initial 首次 / retry 失败重试 / reparse 重新解析。"""
+    tenancy.require_admin()
+    paper = _get_paper(db, paper_id)
+    if paper.status == "archived":
+        raise HTTPException(409, "已归档试卷不能解析")
+    if paper.copyright_status == "restricted":
+        raise HTTPException(409, "版权状态为 restricted（受限）的试卷不执行解析")
+
+    running = db.scalar(
+        select(ParseBatch.id).where(
+            ParseBatch.paper_id == paper.id, ParseBatch.status.in_(_PARSE_RUNNING)
+        )
+    )
+    if running:
+        raise HTTPException(409, "该试卷已有解析任务进行中，请等待完成")
+
+    batches = db.scalars(
+        select(ParseBatch)
+        .where(ParseBatch.paper_id == paper.id)
+        .order_by(ParseBatch.batch_no.desc(), ParseBatch.id.desc())
+    ).all()
+    last = batches[0] if batches else None
+    current = next((b for b in batches if b.is_current), None)
+    has_succeeded = current is not None or any(b.status == "succeeded" for b in batches)
+    mode = payload.mode
+    reason = (payload.reason or "").strip() or None
+
+    if last is None:
+        if mode not in (None, "initial"):
+            raise HTTPException(400, "尚无解析记录，首次解析必须使用 initial 模式")
+        purpose = "initial"
+    elif not has_succeeded:
+        if mode not in (None, "retry", "initial"):
+            raise HTTPException(400, "上一次解析未成功，请使用 retry 模式重试")
+        purpose = "retry"
+    else:
+        if mode != "reparse":
+            raise HTTPException(
+                400, "该试卷已有成功解析批次；重新解析必须指定 mode=reparse 并填写原因 reason"
+            )
+        if not reason:
+            raise HTTPException(422, "重新解析必须填写原因 reason（将记录到批次与审计）")
+        cur_model = current.model_id if current else None
+        cur_prompt = current.prompt_version if current else exam_parse.PROMPT_VERSION
+        if payload.model_id and payload.model_id.strip() and payload.model_id.strip() != cur_model:
+            purpose = "model_change"
+        elif payload.prompt_version and payload.prompt_version.strip() != cur_prompt:
+            purpose = "prompt_change"
+        else:
+            purpose = "reparse"
+
+    model_id = (payload.model_id or "").strip() or None
+    if model_id is None:
+        model_id = (settings.exam_parse_model or "").strip() or None
+    if model_id:
+        known = {m.id for m in ai_service.get_models(db) if m.configured}
+        if model_id not in known:
+            raise HTTPException(422, "model_id 不存在或对应模型未配置可用密钥")
+    prompt_version = (payload.prompt_version or "").strip() or exam_parse.PROMPT_VERSION
+    if prompt_version not in exam_parse.PROMPT_VERSIONS:
+        raise HTTPException(
+            422, f"prompt_version 仅支持：{', '.join(exam_parse.PROMPT_VERSIONS)}"
+        )
+
+    actor_id, actor_name = _actor(request, db)
+    batch = ParseBatch(
+        paper_id=paper.id,
+        batch_no=(last.batch_no if last else 0) + 1,
+        purpose=purpose,
+        status="queued",
+        is_current=False,
+        model_id=model_id,
+        prompt_version=prompt_version,
+        schema_version=exam_parse.SCHEMA_VERSION,
+        parent_batch_id=last.id if last else None,
+        trigger_reason=reason,
+        triggered_by=actor_id,
+        config={
+            "requested_by": actor_name,
+            "chunk_chars": int(settings.exam_parse_chunk_chars),
+            "source_paper_status": paper.status,
+        },
+    )
+    db.add(batch)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "该试卷已有解析任务进行中，请等待完成") from exc
+    db.refresh(batch)
+
+    exam_audit.log_event(
+        "parse_start",
+        paper.id,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        ip=_client_ip(request),
+        batch_no=batch.batch_no,
+        purpose=batch.purpose,
+        model_id=model_id,
+        prompt_version=prompt_version,
+        reason=reason,
+    )
+    background_tasks.add_task(exam_parse.run_parse_batch, batch.id)
+    return ParseStartOut(batch=_batch_out(batch))
+
+
+@router.get("/papers/{paper_id}/parse-status", response_model=ParseStatusOut)
+def parse_status(paper_id: int, db: Session = Depends(get_db)) -> ParseStatusOut:
+    tenancy.require_admin()
+    paper = _get_paper(db, paper_id)
+    batches = db.scalars(
+        select(ParseBatch)
+        .where(ParseBatch.paper_id == paper.id)
+        .order_by(ParseBatch.batch_no.desc(), ParseBatch.id.desc())
+    ).all()
+    latest = batches[0] if batches else None
+    current = next((b for b in batches if b.is_current), None)
+    running = any(b.status in _PARSE_RUNNING for b in batches)
+    return ParseStatusOut(
+        paper_id=paper.id,
+        paper_status=paper.status,
+        current_batch_id=paper.current_batch_id,
+        running=running,
+        current_batch=_batch_out(current) if current else None,
+        latest_batch=_batch_out(latest) if latest else None,
+    )
+
+
+@router.get("/papers/{paper_id}/batches", response_model=BatchListOut)
+def list_batches(paper_id: int, db: Session = Depends(get_db)) -> BatchListOut:
+    tenancy.require_admin()
+    _get_paper(db, paper_id)
+    batches = db.scalars(
+        select(ParseBatch)
+        .where(ParseBatch.paper_id == paper_id)
+        .order_by(ParseBatch.batch_no.desc(), ParseBatch.id.desc())
+    ).all()
+    items = [_batch_out(b) for b in batches]
+    return BatchListOut(paper_id=paper_id, total=len(items), items=items)
+
+
+@router.get("/candidates", response_model=CandidateListOut)
+def list_candidates(
+    paper_id: int | None = Query(None),
+    batch_id: int | None = Query(None),
+    include_history: bool = Query(False),
+    status: str | None = Query(None),
+    flag: str | None = Query(None, max_length=40),
+    q: str | None = Query(None, max_length=100),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> CandidateListOut:
+    """候选题列表：默认只返回当前生效批次；include_history/batch_id 可只读查看历史批次。"""
+    tenancy.require_admin()
+    stmt = select(QuestionCandidate)
+    resolved_batch_id: int | None = None
+    if batch_id is not None:
+        batch = db.get(ParseBatch, batch_id)
+        if not batch:
+            raise HTTPException(404, "解析批次不存在")
+        if paper_id is not None and batch.paper_id != paper_id:
+            raise HTTPException(400, "批次不属于该试卷")
+        stmt = stmt.where(QuestionCandidate.batch_id == batch_id)
+        resolved_batch_id = batch_id
+    elif paper_id is not None:
+        paper = _get_paper(db, paper_id)
+        if not include_history:
+            if paper.current_batch_id is None:
+                return CandidateListOut(total=0, page=page, size=size, batch_id=None, items=[])
+            stmt = stmt.where(QuestionCandidate.batch_id == paper.current_batch_id)
+            resolved_batch_id = paper.current_batch_id
+        else:
+            stmt = stmt.where(QuestionCandidate.paper_id == paper.id)
+    elif not include_history:
+        stmt = stmt.join(ParseBatch, ParseBatch.id == QuestionCandidate.batch_id).where(
+            ParseBatch.is_current.is_(True)
+        )
+    if status:
+        stmt = stmt.where(QuestionCandidate.status == status)
+    if q:
+        stmt = stmt.where(QuestionCandidate.stem.contains(q.strip()))
+    ordered = stmt.order_by(
+        QuestionCandidate.created_at.asc(),
+        QuestionCandidate.paper_id.asc(),
+        QuestionCandidate.id.asc(),
+    )
+    if flag:
+        # SQLite 的 JSON 列按 ASCII 转义存储，中文 flag 不能用 LIKE；按当前筛选结果精确过滤
+        all_rows = db.scalars(ordered.limit(5000)).all()
+        filtered = [r for r in all_rows if flag in (r.review_flags or [])]
+        total = len(filtered)
+        start = (page - 1) * size
+        rows = filtered[start : start + size]
+    else:
+        total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        rows = db.scalars(ordered.offset((page - 1) * size).limit(size)).all()
+    current_ids = _current_batch_ids(db, {r.batch_id for r in rows})
+    items = []
+    for r in rows:
+        out = CandidateOut.model_validate(r)
+        out.batch_is_current = r.batch_id in current_ids
+        items.append(out)
+    return CandidateListOut(
+        total=total, page=page, size=size, batch_id=resolved_batch_id, items=items
+    )
+
+
+def _get_candidate(db: Session, candidate_id: int) -> QuestionCandidate:
+    cand = db.get(QuestionCandidate, candidate_id)
+    if not cand:
+        raise HTTPException(404, "候选题不存在")
+    return cand
+
+
+@router.get("/candidates/{candidate_id}", response_model=CandidateDetailOut)
+def get_candidate(candidate_id: int, db: Session = Depends(get_db)) -> CandidateDetailOut:
+    tenancy.require_admin()
+    cand = _get_candidate(db, candidate_id)
+    batch = db.get(ParseBatch, cand.batch_id)
+    revisions = db.scalars(
+        select(CandidateRevision)
+        .where(CandidateRevision.candidate_id == cand.id)
+        .order_by(CandidateRevision.id.asc())
+    ).all()
+    out = CandidateDetailOut.model_validate(cand)
+    out.batch_is_current = bool(batch and batch.is_current)
+    out.revisions = [
+        {
+            "id": r.id,
+            "action": r.action,
+            "batch_id": r.batch_id,
+            "actor_id": r.actor_id,
+            "actor_name": r.actor_name,
+            "diff": r.diff,
+            "note": r.note,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in revisions
+    ]
+    return out
+
+
+@router.patch("/candidates/{candidate_id}", response_model=CandidateDetailOut)
+def update_candidate(
+    candidate_id: int,
+    payload: CandidateUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> CandidateDetailOut:
+    """管理员编辑候选题（题干/选项/解析/题型/分值/难度/章节/知识点/题号）。
+
+    不改答案/答案来源（阶段三「核定答案」）、不改 parsed_snapshot；每次实际变化写 candidate_revisions。
+    """
+    tenancy.require_admin()
+    cand = _get_candidate(db, candidate_id)
+    if cand.status == "superseded":
+        raise HTTPException(409, "该候选题已被新解析批次替代（只读保留），不可编辑")
+    if cand.status == "rejected":
+        raise HTTPException(409, "该候选题已忽略，不可再编辑")
+    if cand.status == "approved":
+        raise HTTPException(409, "已转正的候选题编辑同步将在阶段三提供")
+    _ensure_not_parsing(db, cand.paper_id)
+    data = payload.model_dump(exclude_unset=True)
+    if not data:
+        return get_candidate(candidate_id, db)
+
+    actor_id, actor_name = _actor(request, db)
+    diff: dict[str, Any] = {}
+    if "node_ids" in data:
+        node_ids = list(dict.fromkeys(int(n) for n in (data["node_ids"] or [])))
+        if node_ids:
+            subject_id = cand.subject_id
+            valid = {
+                int(r[0])
+                for r in db.execute(
+                    select(KnowledgeNode.id).where(
+                        KnowledgeNode.id.in_(node_ids), KnowledgeNode.subject_id == subject_id
+                    )
+                ).all()
+            }
+            if len(valid) != len(node_ids):
+                raise HTTPException(400, "存在不属于该科目的知识点 id")
+        data["node_ids"] = node_ids or None
+    if "options" in data:
+        options_in = data["options"]
+        if options_in is not None:
+            keys = [o["key"] for o in options_in]
+            if len(keys) != len(set(keys)):
+                raise HTTPException(400, "选项 key 不能重复")
+            data["options"] = [{"key": o["key"], "text": o["text"]} for o in options_in] or None
+    if "stem" in data:
+        stem = (data["stem"] or "").strip()
+        if not stem:
+            raise HTTPException(422, "题干不能为空")
+        data["stem"] = stem
+    if "seq" in data:
+        data["seq"] = (data["seq"] or "").strip() or None
+    if "section" in data:
+        data["section"] = (data["section"] or "").strip() or None
+    if "analysis" in data and data["analysis"] is not None:
+        data["analysis"] = data["analysis"].strip() or None
+
+    old_status = cand.status
+    for key, value in data.items():
+        before = getattr(cand, key)
+        if before != value:
+            diff[key] = {"before": before, "after": value}
+            setattr(cand, key, value)
+    if "stem" in diff:
+        stem = cand.stem
+        cand.norm_hash, cand.simhash = compute_question_hashes(stem)
+        cand.stem_hash = hashlib.sha256("".join(stem.split()).encode("utf-8")).hexdigest()
+    if "analysis" in diff:
+        cand.analysis_origin = "manual" if cand.analysis else None
+
+    flags = _recompute_candidate_flags(cand)
+    if flags != list(cand.review_flags or []):
+        cand.review_flags = flags
+    if old_status in ("pending", "needs_review"):
+        new_status = "needs_review" if cand.review_flags else "pending"
+        if new_status != old_status:
+            diff["status"] = {"before": old_status, "after": new_status}
+            cand.status = new_status
+
+    if not diff:
+        return get_candidate(candidate_id, db)
+    db.add(
+        CandidateRevision(
+            candidate_id=cand.id,
+            paper_id=cand.paper_id,
+            batch_id=cand.batch_id,
+            action="edit",
+            actor_id=actor_id,
+            actor_name=actor_name,
+            diff=diff,
+            note=None,
+        )
+    )
+    db.commit()
+    db.refresh(cand)
+    exam_audit.log_event(
+        "candidate_edit",
+        cand.paper_id,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        ip=_client_ip(request),
+        candidate_id=cand.id,
+        fields=sorted(k for k in diff.keys() if k != "status"),
+    )
+    return get_candidate(candidate_id, db)
+
+
+@router.post("/candidates/{candidate_id}/reject", response_model=CandidateDetailOut)
+def reject_candidate(
+    candidate_id: int,
+    request: Request,
+    payload: CandidateRejectIn | None = None,
+    db: Session = Depends(get_db),
+) -> CandidateDetailOut:
+    """忽略候选题（不删除、只改状态，审计保留；忽略后不进正式题库）。"""
+    tenancy.require_admin()
+    cand = _get_candidate(db, candidate_id)
+    if cand.status == "superseded":
+        raise HTTPException(409, "该候选题已被新解析批次替代（只读保留），不可操作")
+    if cand.status == "approved":
+        raise HTTPException(409, "已转正候选题不可忽略")
+    _ensure_not_parsing(db, cand.paper_id)
+    if cand.status == "rejected":
+        return get_candidate(candidate_id, db)
+    reason = ((payload.reason if payload else None) or "").strip() or None
+    actor_id, actor_name = _actor(request, db)
+    before = cand.status
+    cand.status = "rejected"
+    cand.reviewed_by = actor_id
+    cand.reviewed_at = now_utc()
+    if reason:
+        cand.review_note = reason
+    db.add(
+        CandidateRevision(
+            candidate_id=cand.id,
+            paper_id=cand.paper_id,
+            batch_id=cand.batch_id,
+            action="reject",
+            actor_id=actor_id,
+            actor_name=actor_name,
+            diff={"status": {"before": before, "after": "rejected"}},
+            note=reason,
+        )
+    )
+    db.commit()
+    exam_audit.log_event(
+        "candidate_reject",
+        cand.paper_id,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        ip=_client_ip(request),
+        candidate_id=cand.id,
+        reason=reason,
+    )
+    return get_candidate(candidate_id, db)

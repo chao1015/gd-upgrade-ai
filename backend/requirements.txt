@@ -12,3 +12,7 @@ segno
 cryptography>=42.0.0
 
 openpyxl>=3.1.0
+
+# 历年真题资料库（阶段二）：PDF/Word 原文提取
+pymupdf>=1.24.0
+python-docx>=1.1.0

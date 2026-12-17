@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     exam_paper_max_mb: int = 200
     exam_storage_quota_mb: int = 5120
     exam_parse_model: str = ""
+    # 阶段二：解析分块大小（字符数）与单次输出上限
+    exam_parse_chunk_chars: int = 6000
+    exam_parse_max_tokens: int = 4000
     exam_dup_hamming: int = 3
     exam_dup_jaccard: float = 0.82
     exam_sample_ratio: float = 0.1

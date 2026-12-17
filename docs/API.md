@@ -1,6 +1,6 @@
 # API 接口清单
 
-> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **150 个端点**，分 17 个模块（含真题资料库阶段一 11 个）。
+> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **157 个端点**，分 17 个模块（含真题资料库阶段一 11 个 + 阶段二 7 个）。
 > 本地开发文档：`http://127.0.0.1:8000/docs`（FastAPI 自动生成 Swagger）。
 > 配套：[ARCHITECTURE.md](ARCHITECTURE.md)、[DATABASE.md](DATABASE.md)。
 
@@ -264,9 +264,11 @@
 - 校验：`url` 只接受 `http://` 或 `https://` 开头（拒绝 `javascript:` 等协议）；`provider` 未传时按域名自动识别（夸克/百度/阿里云盘/天翼云盘/123云盘/蓝奏云/其他网盘）。
 - 响应白名单：不含 `owner_id` / `user_id` 等归属字段。
 
-## 17. 真题资料库 `/api/exam-bank`（阶段一，11）
+## 17. 真题资料库 `/api/exam-bank`（阶段一 11 + 阶段二 7，共 18）
 
-管理员上传历年真题资料（题目卷 / 答案卷）的底座：仅业务管理员可访问（全部接口先 `tenancy.require_admin()`，普通账号 403、未登录 401）。阶段一不解析、不生成候选、不转正；解析/审核/发布/统计在后续阶段实现。
+历年真题资料库：仅业务管理员可访问（全部接口先 `tenancy.require_admin()`，普通账号 403、未登录 401）。
+- 阶段一：上传底座（试卷元数据、来源/版权、原始文件校验与鉴权读取、存储抽象、审计、归档/软删）。
+- 阶段二：原文提取 + AI 拆题 + 独立答案卷匹配 + 候选题审核（待审池，**不自动写入正式题库**）。查重、答案核定、转正、发布、统计在阶段三及以后。
 
 | 方法 | 路径 | 用途 | 备注 |
 |---|---|---|---|
@@ -278,7 +280,14 @@
 | DELETE | `/exam-bank/papers/{id}` | 软删除 | 仅零候选、零批次、零修订/审核、零抽样核验、零转正题的干净卷允许；否则 409 只能归档。只置 `deleted_at/deleted_by`，无硬删除；写审计 |
 | POST | `/exam-bank/papers/{id}/files` | 追加文件 | 表单 `role ∈ paper/answer` + `files`；归档卷 409、同卷 sha256 重复 409；写审计 |
 | GET | `/exam-bank/files/{file_id}` | 鉴权流式读取原始文件 | `?inline=1` 预览（`inline`）否则附件下载；`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`；每次访问记录审计（`preview`/`download`，含操作人、IP、file_id）；所属试卷软删后 404 |
-| GET | `/exam-bank/papers/{id}/pages` | 原文分页 | 阶段一恒为空列表（提取在阶段二写入 `exam_paper_pages`） |
+| GET | `/exam-bank/papers/{id}/pages` | 原文分页 | 阶段二起由解析提取写入 `exam_paper_pages`（按文件幂等、只增不改）：PDF 文本层 `text` / DOCX `docx` / 扫描页与图片 `vision_ocr` / 未提取到文字 `none` |
+| POST | `/exam-bank/papers/{id}/parse` | 触发解析（后台任务） | JSON `{mode?, reason?, model_id?, prompt_version?}`，202 返回批次。首次 `initial`；上次失败默认/`retry` 新建下一批次；已有成功批次必须 `mode=reparse` + 非空 `reason`，改模型/提示词自动记 `purpose=model_change/prompt_change`。同卷同时只允许一个 `queued/running` 批次（否则 409/唯一索引兜底）；归档/`restricted` 卷 409；`model_id` 必须在已配置 AI 模型中、`prompt_version` 只接受已发布常量（否则 422） |
+| GET | `/exam-bank/papers/{id}/parse-status` | 解析状态 | `{paper_id,paper_status,current_batch_id,running,current_batch,latest_batch}`（`running` 含 queued/running；失败原因在 `latest_batch.error`） |
+| GET | `/exam-bank/papers/{id}/batches` | 批次列表（倒序） | 每次解析/重解析的模型、提示词版本、状态、错误、统计与触发原因 |
+| GET | `/exam-bank/candidates` | 候选题列表 | 筛选 `paper_id, batch_id, include_history, status, flag, q, page, size`；默认只返回当前生效批次；`include_history=true` 或指定 `batch_id` 可只读查看历史批次；`flag` 为中文标记精确匹配 |
+| GET | `/exam-bank/candidates/{id}` | 候选题详情 | 含 `parsed_snapshot`（AI 原始输出，永不被编辑覆盖）与 `revisions`（只增审计） |
+| PATCH | `/exam-bank/candidates/{id}` | 编辑候选题 | 可改 `seq,section,question_type,stem,options,analysis,score,difficulty,node_ids`；**不含答案/答案来源/快照**（多余字段 422）；实际变化写 `candidate_revisions(action='edit')` 含 before/after diff；改题干同步刷新 `norm_hash/simhash/stem_hash`；按字段重算 `选项缺失/分值缺失/难度未标注/知识点未标注/低置信/题型未识别`；`superseded/rejected` 409、解析运行中 409、`node_ids` 非本科目 400 |
+| POST | `/exam-bank/candidates/{id}/reject` | 忽略候选题 | `{reason?}`；状态改 `rejected`（不删除、审计保留），重复忽略幂等；`superseded/approved` 409、解析运行中 409 |
 | GET | `/exam-bank/papers/{id}/audit` | 按卷审计时间线 | 返回 `{paper_id,total,events}`，事件含 `upload/upload_files/preview/download/update/archive/soft_delete` |
 | GET | `/exam-bank/storage` | 存储用量与配额 | `{backend,storage_usage_bytes,quota_bytes,quota_exceeded,paper_count,file_count}`；不返回服务器绝对路径 |
 
@@ -288,7 +297,19 @@
 - 同一试卷内 `sha256` 重复（含同一次上传的多份相同文件）返回 409；与**其他试卷**的文件 sha256 相同不拦截，在 `warnings` 中提示。
 - 文件落盘经存储抽象层 `services/storage.py`：`storage_backend` 默认 `local`（根目录 `UPLOAD_DIR`，文件 600、目录 700）；`s3` 为预留骨架（未装 `boto3` 时明确报 503，不影响 local）。对象存储密钥只读 `.env`，不入库、不下发前端。
 - 全部 HTTP 写入（上传/编辑/归档/软删）与文件读取（预览/下载）写应用审计日志 `data/logs/exam_bank_audit.jsonl`（JSON Lines，只追加；`GET /papers/{id}/audit` 逐行读取）。
-- 试卷 `publish_status` 默认 `pilot`；本阶段无发布接口，`pilot` 卷后续转正题写入 `is_active=False`，普通用户不可见。
+- 试卷 `publish_status` 默认 `pilot`；阶段二仍无发布接口，`pilot` 卷后续转正题写入 `is_active=False`，普通用户不可见。
+
+**解析与候选约定（阶段二）**
+
+- 解析批次：`POST /parse` 立即返回 202，后台线程执行「提取原文 → AI 拆题 → 确定性校验 → 单事务写候选/切换批次」。失败时整批不落候选（`status='failed'`、`error` 入库），旧生效批次与旧候选零变动；提取出的原文页保留复用。
+- 提取：PDF（PyMuPDF 文本层；文本 <20 字的页视为扫描页，渲染 144dpi JPEG 交视觉模型逐页转写）、DOCX（python-docx）、图片（视觉模型）；视觉模型未配置时扫描页记 `extract_method='none'`，全部无文字则批次失败并提示配置视觉模型；视觉调用失败不写残缺页面，可重试。原文按 `(file_id,page_no)` 幂等，重解析复用原文。
+- AI 调用复用 `services/ai.py::complete`（`purpose=exam_ocr/exam_parse/exam_answer`，自动记录用量与额度）；题目卷/答案卷分别提示词，输出严格 JSON 并经 Pydantic 校验，格式异常整批失败，不做猜测性容错。
+- 答案与出处：选择题答案必须在选项字母内（否则清空并标 `答案不在选项内`，单选多字母标 `答案格式异常`）；答案原文片段必须在该页 `text_content` 中可查且包含答案文本，否则答案不写入 `answer`，移入 `ai_suggested_answer` 并标 `answer_origin='inferred'` + `答案未在原文找到`；独立答案卷按归一化题号匹配，未命中/多值冲突 → `answer_origin='missing'` + `答案匹配不确定`；无答案卷且题库无答案 → `missing` + `答案卷未上传`；题目卷自带答案优先，与答案卷不一致标 `答案卷与题目卷不一致`。`parsed_snapshot` 保存当题 AI 原始输出与答案证据（file_id/page_no/raw_text）。
+- 同批次内同题号（或同题干）重复只保留首条并标 `重复输出`；`review_flags` 非空或 `confidence='low'` → `needs_review`，否则 `pending`。
+- 重解析：旧生效批次中非 `approved` 候选 → `superseded`（只读，`superseded_by_batch_id` 指向新批次，写 `supersede` 修订），旧快照/原文/人工编辑/审计保持原样；已 `approved` 候选与已转正题目不撤销、不改动。
+- 解析运行期间（同卷存在 `queued/running` 批次）该卷候选编辑/忽略返回 409 冻结；批次失败后自动解冻。
+- 审计：解析触发、候选编辑、候选忽略另写 `exam_bank_audit.jsonl`（动作 `parse_start/candidate_edit/candidate_reject`）；每次候选编辑/忽略/解析写入 `candidate_revisions`（只增、无删除接口）。
+- 候选永不自动进入 `questions`：本阶段无 approve/转正/发布接口，阶段三接入查重、答案核定、转正与溯源后才会写正式题库。
 
 ## 18. 接口核对方法
 

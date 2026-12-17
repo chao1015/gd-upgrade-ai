@@ -26,7 +26,7 @@
 | 练习与考试 | `practice_sessions`、`practice_items`、`code_submissions`、`mistakes`、`exams`、`exam_questions` |
 | 单词 | `vocab_books`、`vocab_words`、`vocab_progress`、`vocab_review_logs`、`vocab_mistakes`、`vocab_ai_notes` |
 | 杂项/AI/运维 | `notes`、`attachments`、`ai_custom_models`、`ai_threads`、`ai_messages`、`ai_usage_logs`、`access_logs` |
-| 历年真题资料库（阶段一） | `exam_papers`、`exam_paper_files`、`exam_paper_pages`、`parse_batches`、`question_candidates`、`candidate_revisions`、`parse_quality_reviews`、`syllabus_documents`（详见 `docs/13-历年真题资料库方案.md` §5） |
+| 历年真题资料库（阶段一建表，阶段二起写入） | `exam_papers`、`exam_paper_files`、`exam_paper_pages`、`parse_batches`、`question_candidates`、`candidate_revisions`、`parse_quality_reviews`、`syllabus_documents`（详见 `docs/13-历年真题资料库方案.md` §5；阶段二仅写入 `exam_paper_pages` / `parse_batches` / `question_candidates` / `candidate_revisions`，无结构变更） |
 
 ---
 

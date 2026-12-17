@@ -5,6 +5,22 @@
 
 ---
 
+## 历年真题资料库 · 阶段二（2026-12-17，本地完成，未部署）
+
+- 按 `docs/13-历年真题资料库方案.md` v3 完成「原文提取 + AI 拆题 + 独立答案卷匹配 + 人工审核工作台」，**仍未接转正/查重/发布/统计**（阶段三及以后），不破坏现有 2333 道存量题、用户与学习记录
+- 原始提取 `services/exam_extract.py`：PDF 用 PyMuPDF 文本层（文本过少的扫描页渲染 144dpi JPEG 交视觉模型逐页转写）、DOCX 用 python-docx、图片直接视觉转写；按 `(file_id,page_no)` 幂等写入 `exam_paper_pages`（原文只增不改），视觉模型未配置记 `extract_method='none'`，临时调用失败不落残缺页可重试；补 `pymupdf>=1.24.0`、`python-docx>=1.1.0` 依赖
+- 解析批次 `services/exam_parse.py`：`POST /papers/{id}/parse` 后台执行（initial/retry/reparse 规则、同卷单运行批次、`purpose` 自动区分 model_change/prompt_change）；提示词版本 v1 / schema v1；AI 输出严格 JSON + Pydantic 校验，格式异常整批失败不落候选；页码标签与原文片段定位；同批次题号去重标 `重复输出`
+- 确定性校验：选择题答案字母必须在选项内（否则清空并标 `答案不在选项内/答案格式异常`）；答案必须能在对应页原文/答案片段中查证，否则移入 `ai_suggested_answer`、`answer_origin='inferred'` + `答案未在原文找到`；独立答案卷按归一化题号建立索引，唯一命中才写 `answer` + `answer_file_id/answer_page_no/answer_seq/answer_raw_text`；未命中/冲突 `答案匹配不确定`；题目卷自带答案优先并交叉核对答案卷差异；`parsed_snapshot` 保存原始输出与答案证据；候选只写 `question_candidates`（待审池），不写 `questions`
+- 重解析与批次切换：新批次成功后旧生效批次 `is_current=0`，旧批次非 approved 候选置 `superseded`（只读，保留快照/原文/编辑与审计，写 `supersede` 修订），新批次设为当前并更新 `paper.current_batch_id/question_count/parse_meta`；失败时旧批次与旧候选零变动、自动解冻
+- 新增接口 7 个（`/api/exam-bank` 共 18 个，全部管理员）：`POST /papers/{id}/parse`、`GET /papers/{id}/parse-status`、`GET /papers/{id}/batches`、`GET /candidates`、`GET/PATCH /candidates/{id}`、`POST /candidates/{id}/reject`；`/pages` 返回提取后的原文
+- 候选审核：编辑题干/选项/解析/题型/分值/难度/知识点/题号（不含答案与快照）写 `candidate_revisions(action='edit')` diff 审计、刷新题干指纹与字段类 flag；忽略写 `reject` 审计（不删除、幂等）；解析运行期间冻结 409；`superseded/rejected` 只读
+- 前端：新增 `/exam-bank/papers/:id/review` 审核工作台（原文页/文件切换与原始文件预览、解析/重新解析（必填原因）与失败/重试提示、运行中轮询、候选题列表与状态筛选、AI 推测答案与原文答案醒目标色、原文片段/页码证据、编辑弹窗与修订记录、忽略弹窗）；资料库列表新增「审核工作台」入口
+- 测试：新增 `tests/test_exam_bank_stage2.py` 8 个用例；后端 **111 passed**；前端 `npm run typecheck && npm run build` 通过（产物 `index-B86174r6.js`）
+- 同步文档：`API.md`（17 模块 / 157 端点）、`SECURITY.md`（阶段二解析安全）、`TESTING.md`（111 用例）、`CHANGELOG.md`；数据库结构无新增（阶段一已建 41 张表/5 列）
+- 待办：阶段三（相似度查重、核定答案、转正、溯源、质量与抽样核验）→ 阶段四（2–3 份真实试卷试点，建议先测试环境/`pilot` 不可见态，含视觉转写扫描答案卷）→ 阶段五（真题统计、检索、批量导入、发布与上线）
+
+---
+
 ## 历年真题资料库 · 阶段一（2026-12-17，本地完成，未部署）
 
 - 按 `docs/13-历年真题资料库方案.md` **v3** 开工，完成「数据库 + 文件上传 + 权限 + 原始文件安全」底座（仅管理员可用，不动现有业务与存量数据）

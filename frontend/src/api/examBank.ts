@@ -137,6 +137,26 @@ export const examBankApi = {
     ),
   audit: (id: number) => api.get<AuditResp>(`/exam-bank/papers/${id}/audit`),
   storage: () => api.get<StorageInfo>('/exam-bank/storage'),
+  pages: (id: number) =>
+    api.get<{ paper_id: number; total: number; items: PaperPage[] }>(
+      `/exam-bank/papers/${id}/pages`,
+    ),
+  startParse: (id: number, body: ParseStartBody) =>
+    api.post<ParseStartResult>(`/exam-bank/papers/${id}/parse`, body),
+  parseStatus: (id: number) => api.get<ParseStatus>(`/exam-bank/papers/${id}/parse-status`),
+  batches: (id: number) =>
+    api.get<{ paper_id: number; total: number; items: ParseBatch[] }>(
+      `/exam-bank/papers/${id}/batches`,
+    ),
+  candidates: (params: Record<string, unknown> = {}) =>
+    api.get<CandidateList>(`/exam-bank/candidates${qs(params)}`),
+  candidate: (id: number) => api.get<CandidateDetail>(`/exam-bank/candidates/${id}`),
+  updateCandidate: (id: number, body: Record<string, unknown>) =>
+    api.patch<CandidateDetail>(`/exam-bank/candidates/${id}`, body),
+  rejectCandidate: (id: number, reason?: string) =>
+    api.post<CandidateDetail>(`/exam-bank/candidates/${id}/reject`, {
+      reason: reason || null,
+    }),
 }
 
 export const PAPER_KIND_LABELS: Record<PaperKind, string> = {
@@ -175,4 +195,180 @@ export function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
   if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
   return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+
+// ---------------------------------------------------------------------------
+// 阶段二：解析批次 / 候选题
+// ---------------------------------------------------------------------------
+
+export interface PaperPage {
+  id: number
+  paper_id: number
+  file_id: number
+  page_no: number
+  text_content: string | null
+  extract_method: string
+  ocr_confidence: number | null
+  char_count: number
+  created_at: string | null
+}
+
+export interface ParseBatch {
+  id: number
+  paper_id: number
+  batch_no: number
+  purpose: string
+  status: string
+  is_current: boolean
+  model_id: string | null
+  model_name: string | null
+  prompt_version: string
+  schema_version: string
+  parent_batch_id: number | null
+  trigger_reason: string | null
+  triggered_by: number | null
+  started_at: string | null
+  finished_at: string | null
+  error: string | null
+  stats: Record<string, unknown> | null
+  created_at: string | null
+}
+
+export interface ParseStartBody {
+  mode?: 'initial' | 'retry' | 'reparse'
+  reason?: string
+  model_id?: string
+  prompt_version?: string
+}
+
+export interface ParseStartResult {
+  batch: ParseBatch
+  message: string
+}
+
+export interface ParseStatus {
+  paper_id: number
+  paper_status: string
+  current_batch_id: number | null
+  running: boolean
+  current_batch: ParseBatch | null
+  latest_batch: ParseBatch | null
+}
+
+export interface CandidateOption {
+  key: string
+  text: string
+}
+
+export interface Candidate {
+  id: number
+  paper_id: number
+  batch_id: number
+  batch_no: number
+  seq: string | null
+  section: string | null
+  subject_id: number | null
+  question_type: string
+  stem: string
+  options: CandidateOption[] | null
+  answer: string | null
+  answer_origin: 'official' | 'manual' | 'inferred' | 'missing' | string
+  ai_suggested_answer: string | null
+  analysis: string | null
+  analysis_origin: string | null
+  score: number | null
+  difficulty: number | null
+  node_ids: number[] | null
+  confidence: string
+  review_flags: string[] | null
+  status: string
+  stem_file_id: number | null
+  stem_page_no: number | null
+  answer_file_id: number | null
+  answer_page_no: number | null
+  answer_seq: string | null
+  raw_text: string | null
+  answer_raw_text: string | null
+  norm_hash: string | null
+  superseded_by_batch_id: number | null
+  reviewed_by: number | null
+  reviewed_at: string | null
+  review_note: string | null
+  created_at: string | null
+  updated_at: string | null
+  batch_is_current: boolean
+}
+
+export interface CandidateRevisionItem {
+  id: number
+  action: string
+  batch_id: number | null
+  actor_id: number | null
+  actor_name: string | null
+  diff: Record<string, { before: unknown; after: unknown }> | null
+  note: string | null
+  created_at: string | null
+}
+
+export interface CandidateDetail extends Candidate {
+  parsed_snapshot: Record<string, unknown> | null
+  revisions: CandidateRevisionItem[]
+}
+
+export interface CandidateList {
+  total: number
+  page: number
+  size: number
+  batch_id: number | null
+  items: Candidate[]
+}
+
+export const CANDIDATE_STATUS_LABELS: Record<string, string> = {
+  pending: '待审核',
+  needs_review: '待核对',
+  approved: '已转正',
+  rejected: '已忽略',
+  duplicate: '重复',
+  superseded: '历史批次（只读）',
+}
+
+export const QUESTION_TYPE_LABELS: Record<string, string> = {
+  single: '单选',
+  multiple: '多选',
+  judge: '判断',
+  fill: '填空',
+  code: '编程',
+  subjective: '解答/计算',
+  unknown: '题型未识别',
+}
+
+export const ANSWER_ORIGIN_LABELS: Record<string, string> = {
+  official: '原文答案',
+  manual: '管理员核定',
+  inferred: 'AI 推测（非官方）',
+  missing: '未找到答案',
+}
+
+export const BATCH_STATUS_LABELS: Record<string, string> = {
+  queued: '排队中',
+  running: '解析中',
+  succeeded: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+}
+
+export const BATCH_PURPOSE_LABELS: Record<string, string> = {
+  initial: '首次解析',
+  retry: '重试',
+  reparse: '重新解析',
+  model_change: '更换模型重解析',
+  prompt_change: '更换提示词重解析',
+}
+
+export const EXTRACT_METHOD_LABELS: Record<string, string> = {
+  text: '文本层提取',
+  docx: 'Word 提取',
+  vision_ocr: '视觉模型转写',
+  none: '未提取到文字',
 }

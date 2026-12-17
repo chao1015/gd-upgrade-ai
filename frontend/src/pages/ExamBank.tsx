@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { authApi } from '../api/auth'
 import { api } from '../api/client'
 import {
@@ -103,6 +104,7 @@ function fmtTime(s: string | null | undefined) {
 }
 
 export default function ExamBank() {
+  const navigate = useNavigate()
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null)
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [papers, setPapers] = useState<ExamPaper[]>([])
@@ -454,6 +456,13 @@ export default function ExamBank() {
                 {p.status === 'archived' && <span className="chip text-sub">已归档</span>}
                 {p.status === 'failed' && <span className="chip text-danger">失败</span>}
                 <span className="flex-1" />
+                <button
+                  className="btn-ghost rounded px-2 py-1 text-[12px] text-brand hover:bg-raise"
+                  onClick={() => navigate(`/exam-bank/papers/${p.id}/review`)}
+                >
+                  <Icon d={ICONS.edit} className="mr-1 inline h-3.5 w-3.5" />
+                  审核工作台
+                </button>
                 <button
                   className="btn-ghost rounded px-2 py-1 text-[12px] text-sub hover:bg-raise hover:text-ink"
                   onClick={() => openAudit(p)}

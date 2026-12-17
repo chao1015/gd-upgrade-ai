@@ -1,9 +1,9 @@
-"""历年真题资料库（阶段一）请求/响应模型。"""
+"""历年真题资料库（阶段一/阶段二）请求/响应模型。"""
 
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -239,3 +239,163 @@ class StorageOut(BaseModel):
 class DeleteOut(BaseModel):
     deleted: bool
     soft_deleted: bool
+
+
+# ---------------------------------------------------------------------------
+# 阶段二：解析批次 / 候选题 / 审核
+# ---------------------------------------------------------------------------
+
+CandidateStatus = Literal[
+    "pending", "needs_review", "approved", "rejected", "duplicate", "superseded"
+]
+QuestionType = Literal["single", "multiple", "judge", "fill", "code", "subjective", "unknown"]
+
+
+class ParseIn(BaseModel):
+    """触发解析：首次 initial；失败后 retry；已有成功批次必须 reparse + reason。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["initial", "retry", "reparse"] | None = None
+    reason: str | None = Field(default=None, max_length=1000)
+    model_id: str | None = Field(default=None, max_length=80)
+    prompt_version: str | None = Field(default=None, max_length=16)
+
+
+class BatchOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    paper_id: int
+    batch_no: int
+    purpose: str
+    status: str
+    is_current: bool
+    model_id: str | None = None
+    model_name: str | None = None
+    prompt_version: str
+    schema_version: str
+    parent_batch_id: int | None = None
+    trigger_reason: str | None = None
+    triggered_by: int | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    error: str | None = None
+    stats: dict[str, Any] | None = None
+    created_at: datetime | None = None
+
+
+class ParseStartOut(BaseModel):
+    batch: BatchOut
+    message: str = "解析任务已创建，正在后台执行"
+
+
+class ParseStatusOut(BaseModel):
+    paper_id: int
+    paper_status: str
+    current_batch_id: int | None = None
+    running: bool
+    current_batch: BatchOut | None = None
+    latest_batch: BatchOut | None = None
+
+
+class BatchListOut(BaseModel):
+    paper_id: int
+    total: int
+    items: list[BatchOut]
+
+
+class OptionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=8)
+    text: str = Field(default="", max_length=2000)
+
+    @field_validator("key")
+    @classmethod
+    def _key_upper(cls, v: str) -> str:
+        s = (v or "").strip().upper()
+        if not s:
+            raise ValueError("选项 key 不能为空")
+        return s
+
+    @field_validator("text")
+    @classmethod
+    def _text_strip(cls, v: str) -> str:
+        return (v or "").strip()
+
+
+class CandidateOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    paper_id: int
+    batch_id: int
+    batch_no: int
+    seq: str | None = None
+    section: str | None = None
+    subject_id: int | None = None
+    question_type: str = "unknown"
+    stem: str
+    options: list[dict[str, str]] | None = None
+    answer: str | None = None
+    answer_origin: str = "missing"
+    ai_suggested_answer: str | None = None
+    analysis: str | None = None
+    analysis_origin: str | None = None
+    score: float | None = None
+    difficulty: int | None = None
+    node_ids: list[int] | None = None
+    confidence: str = "low"
+    review_flags: list[str] | None = None
+    status: str = "pending"
+    stem_file_id: int | None = None
+    stem_page_no: int | None = None
+    answer_file_id: int | None = None
+    answer_page_no: int | None = None
+    answer_seq: str | None = None
+    raw_text: str | None = None
+    answer_raw_text: str | None = None
+    norm_hash: str | None = None
+    superseded_by_batch_id: int | None = None
+    reviewed_by: int | None = None
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    batch_is_current: bool = False
+
+
+class CandidateDetailOut(CandidateOut):
+    parsed_snapshot: dict[str, Any] | None = None
+    revisions: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CandidateListOut(BaseModel):
+    total: int
+    page: int
+    size: int
+    batch_id: int | None = None
+    items: list[CandidateOut]
+
+
+class CandidateUpdate(BaseModel):
+    """管理员编辑候选题字段；答案/答案来源不在此接口修改（阶段三核定答案）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seq: str | None = Field(default=None, max_length=16)
+    section: str | None = Field(default=None, max_length=120)
+    question_type: QuestionType | None = None
+    stem: str | None = Field(default=None, min_length=1)
+    options: list[OptionIn] | None = None
+    analysis: str | None = None
+    score: float | None = Field(default=None, ge=0)
+    difficulty: int | None = Field(default=None, ge=1, le=5)
+    node_ids: list[int] | None = None
+
+
+class CandidateRejectIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=500)

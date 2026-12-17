@@ -221,7 +221,8 @@ normal GET /api/system/backups/not-exists.db -> 404（说明没有 403 管理员
 | 元数据与版权 | `source_note`、`copyright_status`、`paper_kind` 上传必填；`authorized` 必须填 `rights_holder`；`source_url` 只接受 http/https，`javascript:` 等 422 |
 | 审计不可删 | `exam_paper_files / exam_paper_pages / question_candidates / candidate_revisions / parse_quality_reviews / parse_batches` 外键 `ON DELETE RESTRICT`（SQLite `PRAGMA foreign_keys=ON` 已开启）+ ORM 无 `delete-orphan`；候选题无删除接口（仅 `rejected/superseded`）；试卷仅「零候选/零批次/零审计/零转正题的干净卷」可软删（`deleted_at`），有历史只能归档；直接 SQL 删父行报 `IntegrityError`（测试覆盖） |
 | 试点隔离 | 试卷 `publish_status` 默认 `pilot`；后续转正题写 `is_active=False`，现有题库/练习/组卷/统计查询天然不返回；须管理员显式发布才对普通用户可见 |
-| 已知限制 | ① 阶段一尚未接入解析/候选/转正/发布接口，原始文件管理与审计已就位；② 软删后物理文件保留不自动清理，靠 `GET /storage` 查看用量；③ 对象存储 `s3` 为预留骨架，密钥仅读 `.env`，未安装 boto3 时明确报错不降级；④ 上传仅管理员可用，未接病毒扫描（PDF/图片由管理员渠道提供，需控制来源可信） |
+| 阶段二解析安全 | 解析/候选接口全部仅管理员；AI 只做抽取，服务端复核答案是否在原文/选项/答案卷中，不通过则移入 `ai_suggested_answer` 并标 `inferred`，绝不写 `answer`；候选题只进 `question_candidates`（待审池），**没有自动写入 `questions` 的路径**，也未提供 approve/转正接口；AI 输出严格 JSON + Pydantic 校验，格式异常整批失败不落库；解析期间冻结审核操作（409）；候选编辑/忽略只增写 `candidate_revisions`，`parsed_snapshot` 永不被编辑覆盖；扫描页/图片仅经已配置的视觉模型转写，未配置时记 `none` 不猜测文字；模型密钥仍只经 `services/ai.py` 从 `.env`/加密存储读取，不落库 |
+| 已知限制 | ① 阶段二已接入提取/拆题/候选审核，但转正/发布/统计/查重仍待阶段三及以后，候选题不会进入正式题库；② 软删后物理文件保留不自动清理，靠 `GET /storage` 查看用量；③ 对象存储 `s3` 为预留骨架，密钥仅读 `.env`，未安装 boto3 时明确报错不降级；④ 上传仅管理员可用，未接病毒扫描（PDF/图片由管理员渠道提供，需控制来源可信）；⑤ 解析在后台线程串行执行，无 OCR 结果可信度评分（`ocr_confidence` 暂空），人工审核为准 |
 
 其他：
 
