@@ -16,14 +16,14 @@ def _purge():
     from app.models import (
         User, UserConfig, Plan, PlanTask, Mistake, Question, ReviewItem, ReviewLog,
         StudySession, PracticeSession, PracticeItem, Exam, ExamQuestion,
-        AICustomModel, AIThread, AIMessage, AIUsageLog, VocabAiNote,
+        AICustomModel, AIThread, AIMessage, AIUsageLog, VocabAiNote, StudyMaterial,
     )
 
     with SessionLocal() as db:
         for model in (
             AIMessage, AIThread, AIUsageLog, VocabAiNote,
             ReviewLog, ReviewItem, ExamQuestion, Exam, PracticeItem, PracticeSession,
-            PlanTask, Plan, Mistake, Question, AICustomModel, UserConfig, User,
+            PlanTask, Plan, Mistake, Question, AICustomModel, StudyMaterial, UserConfig, User,
         ):
             try:
                 db.query(model).delete()
@@ -461,3 +461,98 @@ def test_user_list_and_reset_password_admin_only():
         # bob 不受影响
         assert bob.get("/api/auth/me").status_code == 200
     accounts._fails.clear()
+
+
+def test_materials_admin_write_users_read_only():
+    """复习资料（网盘链接）：管理员增删改，所有账号只读；普通账号写入 403；非法链接被拒。"""
+    from app.main import app
+    from app.db.session import SessionLocal
+    from app.models import StudyMaterial
+    from app.core import tenancy
+    from sqlalchemy import select
+
+    with TestClient(app) as admin, TestClient(app) as alice, TestClient(app) as bob:
+        _reg(admin, "admin")
+        _reg(alice, "alice")
+        _reg(bob, "bob")
+
+        payload = {"title": "政治冲刺资料", "url": "https://pan.quark.cn/s/abc123"}
+
+        # 普通账号不能新增；未登录不能读也不能写
+        assert alice.post("/api/materials", json=payload).status_code == 403
+        with TestClient(app) as anon:
+            assert anon.get("/api/materials").status_code == 401
+            assert anon.post("/api/materials", json=payload).status_code == 401
+
+        # 非法链接与空标题被拒（协议白名单：仅 http/https）
+        assert admin.post(
+            "/api/materials", json={"title": "坏链接", "url": "javascript:alert(1)"}
+        ).status_code == 422
+        assert admin.post(
+            "/api/materials", json={"title": "坏链接", "url": "ftp://pan.quark.cn/x"}
+        ).status_code == 422
+        assert admin.post(
+            "/api/materials", json={"title": "   ", "url": "https://pan.quark.cn/x"}
+        ).status_code == 422
+
+        # 管理员新增：自动识别网盘类型，响应不含归属字段
+        r = admin.post("/api/materials", json=payload)
+        assert r.status_code == 201, r.text
+        created = r.json()
+        assert created["provider"] == "夸克网盘"
+        assert "owner_id" not in created and "user_id" not in created
+        mid = created["id"]
+
+        # 管理员创建的记录 owner_id 为空（全局共享，所有账号可见）
+        with tenancy.as_admin(), SessionLocal() as db:
+            row = db.scalar(select(StudyMaterial).where(StudyMaterial.id == mid))
+            assert row is not None and row.owner_id is None
+
+        r2 = admin.post(
+            "/api/materials",
+            json={
+                "title": "英语真题",
+                "url": "https://pan.baidu.com/s/xyz",
+                "category": "英语",
+                "description": "含解析",
+            },
+        )
+        assert r2.status_code == 201, r2.text
+        assert r2.json()["provider"] == "百度网盘"
+        bid = r2.json()["id"]
+
+        # 普通账号都能看到，且不能新增/修改/删除
+        for c in (alice, bob):
+            items = c.get("/api/materials").json()
+            assert {m["title"] for m in items} == {"政治冲刺资料", "英语真题"}
+            assert c.post(
+                "/api/materials", json={"title": "x", "url": "https://pan.quark.cn/x"}
+            ).status_code == 403
+            assert c.patch(f"/api/materials/{mid}", json={"title": "篡改"}).status_code == 403
+            assert c.delete(f"/api/materials/{mid}").status_code == 403
+
+        # 管理员修改：改链接且不指定网盘类型时按新链接重新识别
+        r = admin.patch(
+            f"/api/materials/{mid}",
+            json={"url": "https://www.aliyundrive.com/s/abc", "title": "政治冲刺资料（新）"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["provider"] == "阿里云盘"
+        assert r.json()["title"] == "政治冲刺资料（新）"
+        # 手动指定网盘类型
+        r = admin.patch(f"/api/materials/{mid}", json={"provider": "其他网盘"})
+        assert r.status_code == 200 and r.json()["provider"] == "其他网盘"
+
+        # 下架：普通账号看不到（即使带 include_inactive），管理员仍可见
+        assert admin.patch(f"/api/materials/{bid}", json={"is_active": False}).status_code == 200
+        assert [m["id"] for m in alice.get("/api/materials").json()] == [mid]
+        assert [m["id"] for m in alice.get("/api/materials?include_inactive=true").json()] == [mid]
+        assert {m["id"] for m in admin.get("/api/materials?include_inactive=true").json()} == {
+            mid,
+            bid,
+        }
+
+        # 管理员删除：再删 404；普通账号立即看不到
+        assert admin.delete(f"/api/materials/{bid}").status_code == 200
+        assert admin.delete(f"/api/materials/{bid}").status_code == 404
+        assert [m["id"] for m in bob.get("/api/materials?include_inactive=true").json()] == [mid]

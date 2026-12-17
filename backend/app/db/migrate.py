@@ -24,7 +24,7 @@ _OWNED_TABLES = (
     "ai_messages", "ai_usage_logs", "vocab_progress", "vocab_review_logs",
     "vocab_mistakes", "vocab_ai_notes",
 )
-_SHARED_TABLES = ("questions", "vocab_books", "vocab_words", "ai_custom_models")
+_SHARED_TABLES = ("questions", "vocab_books", "vocab_words", "ai_custom_models", "study_materials")
 
 # 先铺归属列，再把历史遗留的补列合并进去（同一张表不能写成两个键）。
 ADDED_COLUMNS: dict[str, dict[str, str]] = {

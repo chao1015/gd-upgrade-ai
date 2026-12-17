@@ -5,6 +5,16 @@
 
 ---
 
+## 未发布 — 复习资料（网盘链接）（2026-12-17）
+
+- 新增「复习资料」功能：管理员在左侧导航「复习资料」页放入夸克 / 百度 / 阿里云盘等网盘链接（标题、链接、分类、说明、排序、是否上架），所有登录用户可浏览并点击「打开资料」在新标签页直接跳转
+- 后端：新增共享表 `study_materials`（`SharedMixin`，管理员创建记录 `owner_id=NULL` 全局共享，第 33 张表）与 `/api/materials` 模块 4 个接口：`GET /api/materials`（普通账号仅上架资料；管理员可 `include_inactive=true` 看下架项）、`POST` / `PATCH` / `DELETE`（仅管理员，`require_admin()` + `require_shared_owner()`）；`url` 仅允许 `http://`/`https://`，`provider` 未填时按域名自动识别（夸克/百度/阿里云盘/天翼云盘/123云盘/蓝奏云/其他网盘）；响应白名单不含归属字段
+- 前端：新增 `/materials` 页面（搜索 + 网盘类型筛选 + 卡片列表 + 管理员新增/编辑/删除弹窗），导航新增「复习资料」，路由注册 `/materials`
+- 测试：`test_tenancy.py` 新增 `test_materials_admin_write_users_read_only`（普通账号写 403、未登录 401、非法协议 422、自动识别网盘、下架可见性、管理员增删改）；后端 **92 passed**；前端 `npm run typecheck` 与 `npm run build` 通过
+- 同步文档：`API.md`（137 个端点 / 16 个模块）、`DATABASE.md`（33 张表）、`SECURITY.md`、`TESTING.md`、`README.md`、`ARCHITECTURE.md`
+
+---
+
 ## 未发布 — 管理员用户管理（2026-12-17）
 
 - 新增业务管理员专属「用户管理」：`GET /api/auth/users` 查看注册账号列表（用户名、昵称、角色、状态、注册时间、最近登录时间），`POST /api/auth/users/{id}/reset-password` 重置他人密码；均走 `tenancy.require_admin()`，普通账号 403、未登录 401

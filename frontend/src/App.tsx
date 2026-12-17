@@ -7,6 +7,7 @@ import AiOcr from './pages/AiOcr'
 import Dashboard from './pages/Dashboard'
 import Exam from './pages/Exam'
 import Knowledge from './pages/Knowledge'
+import Materials from './pages/Materials'
 import Mistakes from './pages/Mistakes'
 import Plan from './pages/Plan'
 import Practice from './pages/Practice'
@@ -49,6 +50,7 @@ export default function App() {
           <Route path="vocab/mistakes" element={<VocabMistakes />} />
           <Route path="vocab/stats" element={<VocabStats />} />
           <Route path="review" element={<Review />} />
+          <Route path="materials" element={<Materials />} />
           <Route path="stats" element={<Stats />} />
           <Route path="settings" element={<Settings />} />
         </Route>

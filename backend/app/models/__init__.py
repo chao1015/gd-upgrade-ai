@@ -1,7 +1,7 @@
 """集中导入所有模型，确保 Base.metadata 完整（建表与测试都依赖这一点）。"""
 
 from app.models.account import User, UserConfig
-from app.models.content import KnowledgeNode, Question, Subject, question_nodes
+from app.models.content import KnowledgeNode, Question, StudyMaterial, Subject, question_nodes
 from app.models.learning import NodeProgress, Plan, PlanTask, ReviewItem, ReviewLog, StudySession
 from app.models.misc import (
     AccessLog,
@@ -54,6 +54,7 @@ __all__ = [
     "Question",
     "ReviewItem",
     "ReviewLog",
+    "StudyMaterial",
     "StudySession",
     "Subject",
     "VocabAiNote",

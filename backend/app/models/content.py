@@ -120,3 +120,26 @@ class Question(SharedMixin, Base):
         Index("idx_q_subject", "subject_id", "type", "difficulty"),
         Index("idx_q_hash", "stem_hash"),
     )
+
+
+class StudyMaterial(SharedMixin, Base):
+    """复习资料（网盘链接）：管理员维护的全局资料，所有登录账号可读并跳转。
+
+    owner_id 为空 = 管理员创建的全局资料；写接口统一走 require_admin()，
+    普通账号只能浏览，不能新增/修改/删除。链接只允许 http/https。
+    """
+
+    __tablename__ = "study_materials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), default="其他网盘")
+    category: Mapped[str | None] = mapped_column(String(64))
+    description: Mapped[str | None] = mapped_column(Text)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc, onupdate=now_utc)
+
+    __table_args__ = (Index("idx_material_sort", "sort_order", "id"),)

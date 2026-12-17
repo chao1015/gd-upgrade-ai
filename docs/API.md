@@ -1,6 +1,6 @@
 # API 接口清单
 
-> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **131 个端点**，分 15 个模块。
+> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **137 个端点**，分 16 个模块。
 > 本地开发文档：`http://127.0.0.1:8000/docs`（FastAPI 自动生成 Swagger）。
 > 配套：[ARCHITECTURE.md](ARCHITECTURE.md)、[DATABASE.md](DATABASE.md)。
 
@@ -247,7 +247,22 @@
 
 ---
 
-## 16. 接口核对方法
+## 16. 复习资料 `/api/materials`（4）
+
+管理员维护的网盘资料（夸克 / 百度 / 阿里云盘等），所有登录账号可查看并点击跳转；普通账号只读。
+
+| 方法 | 路径 | 用途 | 备注 |
+|---|---|---|---|
+| GET | `/materials` | 已上架资料列表（按 `sort_order`、`id` 排序） | 管理员可带 `?include_inactive=true` 查看已下架资料；普通账号强制只返回上架项 |
+| POST | `/materials` | 新增资料 | 管理员；body `{title,url,provider?,category?,description?,sort_order?,is_active?}` |
+| PATCH | `/materials/{id}` | 修改资料 | 管理员；只更新传入字段；改链接且未指定 `provider` 时自动重新识别网盘类型 |
+| DELETE | `/materials/{id}` | 删除资料 | 管理员 |
+
+- 归属：`study_materials`（`SharedMixin`，管理员创建的记录 `owner_id=NULL` 全局共享）；写接口统一 `tenancy.require_admin()`，普通账号 403、未登录 401。
+- 校验：`url` 只接受 `http://` 或 `https://` 开头（拒绝 `javascript:` 等协议）；`provider` 未传时按域名自动识别（夸克/百度/阿里云盘/天翼云盘/123云盘/蓝奏云/其他网盘）。
+- 响应白名单：不含 `owner_id` / `user_id` 等归属字段。
+
+## 17. 接口核对方法
 
 文档可能随版本演进滞后，接手者应随时以源码为权威来源核对：
 

@@ -48,15 +48,15 @@
 │   ├── app/
 │   │   ├── main.py                # FastAPI 入口、lifespan、账号门禁中间件
 │   │   ├── seed.py                # 建表 create_all + 迁移 + 初始科目/配置
-│   │   ├── api/v1/                # 15 个路由模块（见 API.md）
+│   │   ├── api/v1/                # 16 个路由模块（见 API.md）
 │   │   ├── core/                  # config / security（PIN+票据）/ tenancy（多租户）/ time
 │   │   ├── db/                    # base（Model/归属Mixin）/ session / migrate / types
-│   │   ├── models/                # 7 个模型文件，共 32 张表
+│   │   ├── models/                # 7 个模型文件，共 33 张表
 │   │   ├── schemas/               # Pydantic 请求/响应模型
 │   │   ├── services/              # 业务逻辑（AI、判分、复习、规划、账号、备份…）
 │   │   └── utils/                 # code_runner（gcc 判分）/ question_import
 │   ├── scripts/                   # 运维脚本（set_admin / 导入题库 / 重置 PIN / 造演示数据）
-│   ├── tests/                     # pytest 测试（11 个测试文件，89 个用例）
+│   ├── tests/                     # pytest 测试（11 个测试文件，92 个用例）
 │   ├── data/                      # 运行时数据（app.db、backups、uploads；不入库）
 │   └── logs/                      # 运行日志（不入库）
 │
@@ -67,7 +67,7 @@
 │   │   ├── main.tsx / App.tsx     # 入口与路由（Gate 门禁 / Layout 布局 / admin 独立）
 │   │   ├── api/                   # client（fetch 封装）/ auth / ai / vocab / types
 │   │   ├── components/            # Gate、Layout、UserMenu、InstallPrompt、AiPanel、ui 等
-│   │   ├── pages/                 # 17 个页面（Dashboard/Plan/Questions/Vocab/Admin…）
+│   │   ├── pages/                 # 18 个页面（Dashboard/Plan/Questions/Vocab/Materials/Admin…）
 │   │   └── styles/index.css       # Tailwind + 主题变量
 │   ├── public/                    # manifest.webmanifest + PWA 图标
 │   ├── scripts/build-sw.mjs       # 构建时生成 Service Worker

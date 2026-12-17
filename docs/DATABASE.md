@@ -12,7 +12,7 @@
 | 类型 | SQLite 3，单文件 |
 | 路径 | 本地 `backend/data/app.db`；生产 `/opt/zb2027/data/app.db`（Docker 卷挂载） |
 | 模式 | WAL（读写并发更好，产生 `-wal` / `-shm` 伴随文件） |
-| 表数量 | 32 张（含 1 张多对多关联表 `question_nodes`） |
+| 表数量 | 33 张（含 1 张多对多关联表 `question_nodes`） |
 | 建表方式 | SQLAlchemy `Base.metadata.create_all()` + 自研轻量迁移 `ensure_schema()` |
 | 当前数据规模 | 题库 2333 题、知识点 85、科目 4、词书 1（生产，2026-12-16） |
 
@@ -21,7 +21,7 @@
 | 域 | 表 |
 |---|---|
 | 账号与配置 | `users`、`user_configs`、`app_config` |
-| 内容 | `subjects`、`knowledge_nodes`、`questions`、`question_nodes`（关联表） |
+| 内容 | `subjects`、`knowledge_nodes`、`questions`、`question_nodes`（关联表）、`study_materials` |
 | 学习 | `review_items`、`review_logs`、`study_sessions`、`plans`、`plan_tasks`、`node_progress` |
 | 练习与考试 | `practice_sessions`、`practice_items`、`code_submissions`、`mistakes`、`exams`、`exam_questions` |
 | 单词 | `vocab_books`、`vocab_words`、`vocab_progress`、`vocab_review_logs`、`vocab_mistakes`、`vocab_ai_notes` |
@@ -50,7 +50,7 @@ vocab_progress, vocab_review_logs, vocab_mistakes, vocab_ai_notes
 
 **共享表（`owner_id`，SharedMixin）** —— 全局 + 私有两层：
 ```
-questions, vocab_books, vocab_words, ai_custom_models
+questions, vocab_books, vocab_words, ai_custom_models, study_materials
 ```
 
 **无归属列（全局）**：
@@ -164,6 +164,18 @@ subjects, knowledge_nodes, access_logs, question_nodes
 |---|---|
 | question_id | FK→questions.id，CASCADE |
 | node_id | FK→knowledge_nodes.id，CASCADE |
+
+**`study_materials`（归属：owner_id，共享表）** — 复习资料（网盘链接）
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| title | str | 资料名称（≤120） |
+| url | str | 网盘链接（≤1000，仅 http/https） |
+| provider | str | 网盘类型：夸克网盘 / 百度网盘 / 阿里云盘 / 天翼云盘 / 123云盘 / 蓝奏云 / 其他网盘（未填时按域名自动识别） |
+| category | str | 分类标签（如 政治 / 英语，可空） |
+| description | text | 说明（可空） |
+| sort_order / is_active | int / bool | 排序 / 是否上架 |
+| created_at / updated_at | datetime | 创建 / 更新时间 |
+> 管理员创建的资料 `owner_id=NULL`（全局共享）；写接口仅管理员可用（`require_admin()`），普通账号只读。下架后普通账号不可见，管理员仍可通过 `include_inactive=true` 管理。
 
 ### 3.3 学习（复习 / 学习记录 / 计划 / 掌握度）
 

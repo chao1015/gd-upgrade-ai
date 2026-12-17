@@ -1,5 +1,18 @@
 export type QuestionType = 'single' | 'multiple' | 'judge' | 'fill' | 'code' | 'subjective'
 
+export interface StudyMaterial {
+  id: number
+  title: string
+  url: string
+  provider: string
+  category?: string | null
+  description?: string | null
+  sort_order: number
+  is_active: boolean
+  created_at?: string | null
+  updated_at?: string | null
+}
+
 export interface Subject {
   id: number
   name: string

@@ -33,7 +33,7 @@
 
 | 体系 | 凭证 | 作用 | 存储 |
 |---|---|---|---|
-| **业务管理员**（`users.role = "admin"`） | 账号密码，Cookie `zb_session` | 管理全局内容：题目/知识点/词书/全局 AI 模型/判分策略/AI 设置；查看全部账号数据；查看注册账号列表并重置他人密码（看不到任何密码明文） | `users` 表（PBKDF2 哈希 + 随机盐） |
+| **业务管理员**（`users.role = "admin"`） | 账号密码，Cookie `zb_session` | 管理全局内容：题目/知识点/词书/复习资料（网盘链接）/全局 AI 模型/判分策略/AI 设置；查看全部账号数据；查看注册账号列表并重置他人密码（看不到任何密码明文） | `users` 表（PBKDF2 哈希 + 随机盐） |
 | **管理后台管理员**（`/admin`） | 账号密码，Cookie `zb_admin` | 查看访问统计、设备列表、改管理后台密码、查看/下载/创建应用备份（`/api/system/*` 属于业务接口，受 `zb_session` 门禁约束） | `app_config['admin']`（PBKDF2 哈希 + 随机盐） |
 | **旧访问口令 PIN（兼容遗留）** | 口令，Cookie `zb_session`（旧票格式） | 升级过渡用；当前线上 `pin enabled: False` | `app_config['security']` |
 
@@ -44,7 +44,7 @@
 
 | 函数 | 语义 | 应用示例 |
 |---|---|---|
-| `require_admin()` | 仅业务管理员（`current_uid is None`） | 科目/知识点结构增删改、`PUT /api/config` 的 `grading`、`PUT /api/ai/settings`、全局词书/题目修改 |
+| `require_admin()` | 仅业务管理员（`current_uid is None`） | 科目/知识点结构增删改、`PUT /api/config` 的 `grading`、`PUT /api/ai/settings`、全局词书/题目修改、复习资料 `POST/PATCH/DELETE /api/materials` |
 | `require_shared_owner(obj)` | 共享内容：管理员全局内容仅管理员可改/删；私有内容仅本人可改 | 题目 PATCH/DELETE、词书 PATCH/DELETE、单词 PATCH/DELETE、AI 自定义模型 PATCH/DELETE |
 | `require_can_use_shared(obj)` | 使用共享内容：全局内容所有人可用；私有内容仅本人可用 | AI 模型探活等 |
 | `require_owner(obj)` | 仅记录所有者（个人表） | 预留/内部使用 |
@@ -56,6 +56,7 @@
 - 用户管理：`GET /api/auth/users`、`POST /api/auth/users/{id}/reset-password` 仅业务管理员可用（`require_admin()`，普通账号 403、未登录 401）；响应只含账号资料与时间，不含 `pwd_hash`/`salt`；密码只存 PBKDF2 加盐哈希，任何人（含管理员、数据库持有者）都无法还原明文，只能重置；管理员不能通过该接口改自己密码（400）；被重置账号的旧会话票据立即失效（`test_tenancy.py::test_user_list_and_reset_password_admin_only` 覆盖）。
 - 普通账号修改/删除管理员全局题、他人私有题 → 403 或 404（测试 `test_cross_user_write_is_forbidden` 覆盖）。
 - 普通账号不能改/删管理员全局 AI 模型，不能探活/使用他人私有模型 → 403/404（测试覆盖）。
+- 复习资料（网盘链接）：所有登录账号可读上架资料，新增/修改/删除仅业务管理员（`require_admin()`，普通账号 403、未登录 401）；链接仅接受 `http://` 或 `https://` 开头（`javascript:` 等协议 422）；普通账号即使传 `include_inactive=true` 也看不到下架资料；响应不含 `owner_id`/`user_id`（`test_tenancy.py::test_materials_admin_write_users_read_only` 覆盖）。
 - 原缺口（2026-12-16 已修复并上线）：备份接口缺少 `require_admin()`；普通账号可向全局词书加词（见 §4.2 / §4.3）。
 
 ---
@@ -66,7 +67,7 @@
 
 - `core/tenancy.py` 的 `do_orm_execute` 钩子对**所有 ORM SELECT**（含 `db.get()`、关系懒加载、聚合子查询）自动追加归属条件：
   - 个人表（`OwnedMixin`，21 张）：`user_id == 当前账号 id`；
-  - 共享表（`SharedMixin`，4 张：`questions`/`vocab_books`/`vocab_words`/`ai_custom_models`）：`owner_id IS NULL OR owner_id == 当前账号 id`；
+  - 共享表（`SharedMixin`，5 张：`questions`/`vocab_books`/`vocab_words`/`ai_custom_models`/`study_materials`）：`owner_id IS NULL OR owner_id == 当前账号 id`；
   - 管理员上下文（`current_uid=None`）不加过滤，看全部。
 - `before_flush` 钩子自动给新记录写 `user_id` / `owner_id`。
 - ContextVar 在 HTTP 中间件按请求设置、请求结束重置；AI 线程池调用已用 `copy_context()` 传递上下文。
@@ -116,7 +117,7 @@ u2 尝试拿对象修改：db.get 返回 None → 改不动
 ### 4.1 检查方法
 
 1. 逐项走查所有按 id 取对象的接口（`db.get` / `select`），确认旧 ORM 作用域覆盖（并实测 `db.get` 生效）。
-2. 走查共享内容的写入口（题目、词书、单词、AI 模型）是否有 `require_shared_owner`。
+2. 走查共享内容的写入口（题目、词书、单词、AI 模型、复习资料）是否有 `require_shared_owner` / `require_admin`。
 3. 走查系统/备份/管理员类接口是否有 `require_admin` 或独立管理员票据。
 4. 用普通账号实际请求敏感端点验证。
 

@@ -6,6 +6,7 @@ from app.api.v1 import (
     auth,
     exams,
     knowledge,
+    materials,
     mistakes,
     plans,
     practice,
@@ -33,6 +34,7 @@ for module in (
     review,
     plans,
     vocab,
+    materials,
     ai,
     admin,
 ):

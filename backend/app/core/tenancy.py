@@ -63,9 +63,9 @@ def _owned_models() -> list[type]:
 
 
 def _shared_models() -> list[type]:
-    from app.models import AICustomModel, Question, VocabBook, VocabWord
+    from app.models import AICustomModel, Question, StudyMaterial, VocabBook, VocabWord
 
-    return [AICustomModel, Question, VocabBook, VocabWord]
+    return [AICustomModel, Question, StudyMaterial, VocabBook, VocabWord]
 
 
 _installed = False
