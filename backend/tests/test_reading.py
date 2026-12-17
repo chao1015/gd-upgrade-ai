@@ -55,6 +55,9 @@ def reading_book(client):
 def test_normalize_and_rule_candidates():
     assert rm.normalize_surface("Student's") == "student"
     assert rm.normalize_surface("DON'T") == "do"
+    # 弯引号 ’ 与直引号等价（训练册正文混用）
+    assert rm.normalize_surface("Don’t") == "do"
+    assert rm.normalize_surface("Grandpa’s") == "grandpa"
     cands, low = rm._rule_candidates("studies")
     assert "study" in cands and not low
     cands, low = rm._rule_candidates("went")
@@ -87,6 +90,56 @@ def test_offsets_are_precise():
     occs, _ = rm.match_occurrences(article_id=1, paragraphs=["The student reads."], index=index)
     o = [x for x in occs if x.surface_form == "student"][0]
     assert "The student reads."[o.start_offset:o.end_offset] == "student"
+
+
+def test_real_corpus_rule_fixes():
+    """真实训练册试跑发现的规则缺口回归：-ves/-ies/-es 误歧义、单音节 CVC、不规则动词。"""
+    index = {
+        "note": 1, "not": 2, "glove": 3, "leave": 4, "leaf": 5, "calorie": 6,
+        "stare": 7, "star": 8, "hate": 9, "hat": 10, "hold": 11, "use": 12,
+        "us": 13, "teach": 14, "hope": 16, "hop": 17,
+    }
+    text = (
+        "Notes and gloves and calories. He stared and hated, then held hope. "
+        "She leaves now. Using it. A teacher."
+    )
+    occs, _ = rm.match_occurrences(article_id=1, paragraphs=[text], index=index)
+    by = {o.surface_form: o for o in occs}
+
+    # 假歧义消除：notes 只归 note（不再被 not 干扰）；gloves/calories 正确还原
+    assert by["Notes"].word_id == 1 and by["Notes"].review_status == "auto"
+    assert by["gloves"].word_id == 3 and by["gloves"].review_status == "auto"
+    assert by["calories"].word_id == 6 and by["calories"].review_status == "auto"
+    # 单音节 CVC：stared->stare（不是 star）、hated->hate（不是 hat）；hoping 若出现归 hope
+    assert by["stared"].word_id == 7 and by["stared"].review_status == "auto"
+    assert by["hated"].word_id == 9 and by["hated"].review_status == "auto"
+    # 不规则动词
+    assert by["held"].word_id == 11 and by["held"].review_status == "auto"
+    # 合法歧义（leaf/leave）仍待审不高亮
+    assert by["leaves"].review_status == "pending" and by["leaves"].word_id is None
+    assert set(by["leaves"].candidates) == {4, 5}
+    # 派生/多候选保持待审
+    assert by["Using"].review_status == "pending" and set(by["Using"].candidates) == {12, 13}
+    assert by["teacher"].review_status == "pending" and by["teacher"].candidates == [14]
+
+
+def test_phrase_entries_highlight_whole():
+    """连字符/点号/多词词条整词命中，且不重复产出内部单令牌。"""
+    index = {
+        "co-worker": 1, "a.m.": 2, "information technology": 3,
+        "worker": 4, "information": 5, "technology": 6, "wi-fi": 7,
+    }
+    text = "My co-worker arrived at 9 a.m. to study information technology and wi-fi."
+    occs, _ = rm.match_occurrences(article_id=1, paragraphs=[text], index=index)
+    by = {o.surface_form: o for o in occs}
+    assert by["co-worker"].word_id == 1 and by["co-worker"].review_status == "auto"
+    assert text[by["co-worker"].start_offset:by["co-worker"].end_offset] == "co-worker"
+    assert "worker" not in by  # 被短语覆盖，不重复高亮
+    assert by["a.m."].word_id == 2
+    assert text[by["a.m."].start_offset:by["a.m."].end_offset] == "a.m."
+    assert by["information technology"].word_id == 3
+    assert "information" not in by and "technology" not in by
+    assert by["wi-fi"].word_id == 7
 
 
 # ---------------------------------------------------------------- 接口集成

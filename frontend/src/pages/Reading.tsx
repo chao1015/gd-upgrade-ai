@@ -237,15 +237,16 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
       {showQuestions && data.questions.length > 0 && (
         <Card className="mt-2 p-4">
           <div className="mb-2 text-[12px] font-medium text-sub">阅读理解题（只读，暂不支持作答）</div>
-          {data.questions.map((q, i) => <div key={i} className="mb-3 text-[14px] leading-6">{renderJsonBlock(q)}</div>)}
+          {data.questions.map((q, i) => <QuestionBlock key={i} q={q} />)}
           {data.answer.length > 0 && (
             <div className="mt-3 border-t border-line pt-3 text-[13px]">
-              <span className="font-medium">答案：</span>{data.answer.map((a) => String(a)).join('；')}
+              <span className="font-medium">答案：</span>{data.answer.map(formatAnswer).join('；')}
             </div>
           )}
           {data.analysis.length > 0 && (
             <div className="mt-2 text-[13px] text-sub">
-              <span className="font-medium">解析：</span>{data.analysis.map((a) => renderJsonBlock(a))}
+              <div className="font-medium">解析：</div>
+              {data.analysis.map((a, i) => <AnalysisBlock key={i} a={a} />)}
             </div>
           )}
         </Card>
@@ -253,6 +254,48 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
       {picked && <WordPopup highlight={picked} bookId={data.book_id} onClose={() => setPicked(null)} />}
     </div>
   )
+}
+
+// 结构化题目/答案/解析（兼容旧数据：非结构化内容回退为通用 JSON 展示）
+
+function QuestionBlock({ q }: { q: unknown }) {
+  if (q && typeof q === 'object' && !Array.isArray(q)) {
+    const o = q as { no?: number; stem?: string; options?: Record<string, string> }
+    if (typeof o.stem === 'string') {
+      const opts = o.options && typeof o.options === 'object' ? Object.entries(o.options) : []
+      return (
+        <div className="mb-3 text-[14px] leading-6">
+          <div>{o.no != null ? `${o.no}. ` : ''}{o.stem}</div>
+          {opts.map(([k, v]) => (
+            <div key={k} className="pl-5 text-[13px] text-sub">{k}. {String(v)}</div>
+          ))}
+        </div>
+      )
+    }
+  }
+  return <div className="mb-3 text-[14px] leading-6">{renderJsonBlock(q)}</div>
+}
+
+function formatAnswer(a: unknown): string {
+  if (a && typeof a === 'object' && !Array.isArray(a)) {
+    const o = a as { no?: number; answer?: string }
+    if (typeof o.answer === 'string') return o.no != null ? `${o.no}. ${o.answer}` : o.answer
+  }
+  return String(a)
+}
+
+function AnalysisBlock({ a }: { a: unknown }) {
+  if (a && typeof a === 'object' && !Array.isArray(a)) {
+    const o = a as { no?: number; text?: string }
+    if (typeof o.text === 'string') {
+      return (
+        <div className="mb-1.5 text-[13px] leading-6">
+          {o.no != null && <span className="mr-1 font-medium">{o.no}.</span>}{o.text}
+        </div>
+      )
+    }
+  }
+  return <div className="mb-1.5">{renderJsonBlock(a)}</div>
 }
 
 function renderJsonBlock(v: unknown): React.ReactNode {

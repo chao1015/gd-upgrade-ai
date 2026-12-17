@@ -5,6 +5,19 @@
 
 ---
 
+## 英语阅读训练 · 真实训练册 DOCX 适配与只读匹配报告（2026-12-18，本地完成，未部署）
+
+- 接入用户提供的真实样本《广东专升本考纲词汇阅读训练册.docx》（60 篇 / 300 题 / 3003 目标词）：新增 `backend/app/services/reading_docx.py` 纯本地解析适配，把固定六节（英文原文 / 中文翻译 / 目标词汇表 / 语境讲解 / 阅读理解 / 答案解析）映射为 `reading_service` 原始文章结构；书末 `APPENDIX/附录` 自动截断；目标词汇表与语境讲解仅随解析结果返回用于交叉核验，不入库
+- 结构化展示：`questions_json` 存 `{no, stem, options:{A..D}}`、`answer_json` 存 `{no, answer}`、`analysis_json` 存 `{no, text}`；前端 `Reading.tsx` 新增只读结构化渲染（兼容旧字符串数据）
+- 真实语料试跑修正匹配规则缺口（仍不调 AI、不新建词、派生不强绑）：`-ves` 增加“原形+s”候选（gloves→glove、relatives→relative；leaves 保留 leaf/leave 歧义）；`-ies` 增加 `-ie` 候选（calories→calorie、lies→lie）；一般 `-es` 优先“原形+s”（notes→note，不再被 not 干扰，bus/go 等咝音/o 词干仍可去 es）；单音节 CVC 消除 stared/starred、hated/hatted、hoping/hopping 假歧义；补 40 组常见不规则变化（became/held/hung/flew/woke 等）；词库 12 个连字符/点号/多词词条（co-worker、a.m.、information technology、x-ray 等）整词短语预匹配并跳过内部单令牌；切词与归一化兼容弯引号 `’`
+- `scripts/reading_import_preview.py` 支持 `.docx` 输入、`--only` 篇号筛选、`--md` 摘要输出，报告增加目标词交叉核验、结构提示、全册未匹配/低置信聚合；低置信清单改为按 `surface_norm` 聚合（附候选 word_id）
+- 只读预览结果（隔离库副本 `local_copy.db`，词书 book_id=1 共 3003 词，预览前后 reading_*=0 未写入）：60 篇 0 错误 0 重复；20,635 词元，确认关联 10,847 词（各篇去重求和）/ 19,371 次出现，待审 114 次/53 词形，未匹配 1,150 次/294 词形，平均覆盖率 94.7%，平均高亮密度 93.9%；目标词 2,999/3,003 自动命中（4 条为 found/left/lay 同形词精确命中自身词条 + toughest 低置信待审）；前 3 篇试点 150/150 目标词自动高亮；结构提示仅第 24、32 篇中英文段落数不一致（译文合段/拆段）
+- 隔离库演练（另一副本 `local_import_test.db`）：01–03 草稿→发布，1,037 条出现记录、948 条确认高亮，高亮切片 `paragraph[start:end]==surface_form` 0 错误，`vocab_words/vocab_progress/vocab_mistakes` 行数不变，重复导入跳过
+- 测试与构建：新增 `tests/test_reading.py` 2 个规则/短语用例、`tests/test_reading_docx.py` 2 个解析用例，后端 **129 passed**；前端 `npm run typecheck && npm run build` 通过（`index-BDEeNezr.js` / `index-CF3_PHVg.css`）
+- 报告：`docs/17-英语阅读训练-真实样本解析与匹配报告.md`（含完整未匹配/低置信清单、目标词核验、高亮密度问题与 A/B/C 方案、生产导入前确认步骤）；**生产库未建表/未导入、未部署、未推 GitHub**
+
+---
+
 ## 英语阅读训练 · 阶段 1 MVP（2026-12-17，本地完成，未部署）
 
 - 新子模块：在「AI 英语单词」下新增「阅读训练」标签页（`/vocab/reading`），含文章列表、文章详情、考纲词高亮、点击查词、已读状态、管理端导入预览/确认/发布/下架/匹配审核

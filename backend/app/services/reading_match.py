@@ -17,8 +17,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-# 文中词元：字母序列，可带一个 ' 缩写/所有格（如 don't / student's）
-_TOKEN_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+# 文中词元：字母序列，可带一个 ' 缩写/所有格（如 don't / student's）；兼容弯引号 ’
+_TOKEN_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?")
 
 # 非复数 -s 词：禁止对其做去 s 还原（news≠new、means≠mean、its≠it 等）
 _NON_PLURAL_S = {
@@ -107,6 +107,52 @@ _seed_irregular([
     ("forget", "forgets", "forgot", "forgotten"),
 ])
 
+# 常见不规则变化补充（真实语料试跑发现缺失：became/held/hung/flew/woke 等）
+# 仅在 surface_norm 未精确命中词库时生效（精确命中优先，避免 found/left/lay 等词形冲突误伤）。
+_seed_irregular([
+    ("become", "becomes", "became", "becoming"),
+    ("bend", "bends", "bent", "bending"),
+    ("blow", "blows", "blew", "blown", "blowing"),
+    ("burn", "burns", "burnt", "burning"),
+    ("dig", "digs", "dug", "digging"),
+    ("feed", "feeds", "fed", "feeding"),
+    ("fight", "fights", "fought", "fighting"),
+    ("fly", "flies", "flew", "flown", "flying"),
+    ("freeze", "freezes", "froze", "frozen", "freezing"),
+    ("hang", "hangs", "hung", "hanging"),
+    ("hide", "hides", "hid", "hidden", "hiding"),
+    ("hold", "holds", "held", "holding"),
+    ("hurt", "hurts", "hurt", "hurting"),
+    ("lay", "lays", "laid", "laying"),
+    ("lend", "lends", "lent", "lending"),
+    ("lie", "lies", "lay", "lain", "lying"),
+    ("light", "lights", "lit", "lighting"),
+    ("mean", "means", "meant", "meaning"),
+    ("ring", "rings", "rang", "rung", "ringing"),
+    ("sell", "sells", "sold", "selling"),
+    ("shake", "shakes", "shook", "shaken", "shaking"),
+    ("shine", "shines", "shone", "shining"),
+    ("shoot", "shoots", "shot", "shooting"),
+    ("shut", "shuts", "shutting"),
+    ("sing", "sings", "sang", "sung", "singing"),
+    ("sink", "sinks", "sank", "sunk", "sinking"),
+    ("slide", "slides", "slid", "sliding"),
+    ("smell", "smells", "smelt", "smelling"),
+    ("spill", "spills", "spilt", "spilling"),
+    ("spit", "spits", "spat", "spitting"),
+    ("spread", "spreads", "spreading"),
+    ("steal", "steals", "stole", "stolen", "stealing"),
+    ("stick", "sticks", "stuck", "sticking"),
+    ("strike", "strikes", "struck", "striking"),
+    ("swear", "swears", "swore", "sworn", "swearing"),
+    ("sweep", "sweeps", "swept", "sweeping"),
+    ("swim", "swims", "swam", "swum", "swimming"),
+    ("swing", "swings", "swung", "swinging"),
+    ("tear", "tears", "tore", "torn", "tearing"),
+    ("wake", "wakes", "woke", "woken", "waking"),
+    ("weep", "weeps", "wept", "weeping"),
+])
+
 # 人称代词/-be 的高频不规则名词复数
 _IRREGULAR_NOUNS = {"men": "man", "women": "woman", "children": "child", "feet": "foot",
                     "teeth": "tooth", "mice": "mouse", "people": "person"}
@@ -190,8 +236,8 @@ def tokenize(paragraphs: list[str]) -> list[list[Token]]:
 
 
 def normalize_surface(surface: str) -> str:
-    """归一化：小写 + 缩写/所有格剥离 + 去尾部 's。不处理连字符（交给切词拆开）。"""
-    s = (surface or "").strip().lower()
+    """归一化：小写 + 弯引号转直引号 + 缩写/所有格剥离 + 去尾部 's。不处理连字符（交给切词拆开）。"""
+    s = (surface or "").strip().lower().replace("’", "'")
     if not s:
         return ""
     if s in _CONTRACTIONS:
@@ -202,6 +248,21 @@ def normalize_surface(surface: str) -> str:
     elif s.endswith("'"):
         s = s[:-1]
     return s
+
+
+def _is_single_syllable_cvc(stem: str) -> bool:
+    """单音节「辅音-元音-辅音」结尾词干（star/hat/hop/plan）。
+
+    这类词干直接加 -ed/-ing 需双写末尾辅音（starred/hatted/hopping）；
+    因此 stared/hated/hoping 这类单词干表面形式，原形只能是 stem+e（stare/hate/hope），
+    用来消除 star/stare、hat/hate、hop/hope 的假歧义。
+    多音节词（visit/offer/edit）不套用，避免 visited/offered 被误排除。
+    """
+    if len(stem) < 3:
+        return False
+    if stem[-1] in "aeiouwxy" or stem[-2] not in "aeiou" or stem[-3] in "aeiou":
+        return False
+    return len(re.findall(r"[aeiou]+", stem)) == 1
 
 
 def _rule_candidates(norm: str) -> tuple[list[str], bool]:
@@ -218,33 +279,48 @@ def _rule_candidates(norm: str) -> tuple[list[str], bool]:
     # 复数 -s / -es / -ies / -ves
     if n.endswith("s") and not n.endswith("ss") and n not in _NON_PLURAL_S:
         if n.endswith("ies") and len(n) > 3:
+            # calories -> calorie / lies -> lie；studies -> study
+            cands.append(n[:-1])
             cands.append(n[:-3] + "y")
         elif n.endswith("ves") and len(n) > 3:
+            # gloves -> glove / leaves -> leave（另含 leaf 候选，形成合法歧义）；
+            # wolves -> wolf / knives -> knife
+            cands.append(n[:-1])
             cands.append(n[:-3] + "f")
             cands.append(n[:-3] + "fe")
-        elif n.endswith(("ches", "shes", "xes", "zes")) and len(n) > 3:
-            cands.append(n[:-2])
+        elif n.endswith(("ches", "shes", "xes", "zes", "sses")) and len(n) > 3:
+            cands.append(n[:-2])  # watches -> watch / boxes -> box / classes -> class
         elif n.endswith("es") and len(n) > 3:
-            cands.append(n[:-2])
+            # 一般 -es：优先按「原形 + s」还原（notes -> note、uses -> use、ones -> one）；
+            # 仅当去掉 es 后的词干以咝音/o 结尾时才可能是「原形 + es」（buses -> bus、goes -> go、potatoes -> potato）
             cands.append(n[:-1])
+            base2 = n[:-2]
+            if base2.endswith(("s", "x", "z", "ch", "sh", "o")):
+                cands.append(base2)
         else:
             cands.append(n[:-1])
 
     # 规则动词 -ing / -ed
     if n.endswith("ing") and len(n) > 4:
         stem = n[:-3]
-        cands.append(stem)                 # making -> mak(命中 make 需 +e)
-        cands.append(stem + "e")           # making -> make
+        if _is_single_syllable_cvc(stem):
+            cands.append(stem + "e")           # hoping -> hope（hopping 才是 hop）
+        else:
+            cands.append(stem)                 # working -> work
+            cands.append(stem + "e")           # making -> make
         if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] not in "aeiou":
-            cands.append(stem[:-1])        # running -> run
+            cands.append(stem[:-1])            # running -> run
     elif n.endswith("ed") and len(n) > 3:
         stem = n[:-2]
-        cands.append(stem)                 # worked -> work
-        cands.append(stem + "e")           # liked -> like
+        if _is_single_syllable_cvc(stem):
+            cands.append(stem + "e")           # stared -> stare（starred 才是 star）
+        else:
+            cands.append(stem)                 # worked -> work / visited -> visit
+            cands.append(stem + "e")           # liked -> like
         if stem.endswith("i"):
-            cands.append(stem[:-1] + "y")  # studied -> study
+            cands.append(stem[:-1] + "y")      # studied -> study
         if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] not in "aeiou":
-            cands.append(stem[:-1])        # stopped -> stop
+            cands.append(stem[:-1])            # stopped -> stop
 
     # 比较级/最高级/副词：派生性质，低把握，只作候选不自动
     if n.endswith("ier") and len(n) > 4:
@@ -269,6 +345,47 @@ def build_index(words: Iterable[Any]) -> dict[str, int]:
     return {w.word_norm: w.id for w in words}
 
 
+def _phrase_patterns(index: dict[str, int]) -> list[tuple[str, re.Pattern[str]]]:
+    """词库中的连字符/点号/空格词条（co-worker、a.m.、information technology 等）。
+
+    常规切词会把它们拆碎（co-worker -> co/worker、a.m. -> a/m），单独做一次短语预匹配，
+    命中后整词高亮，并跳过其覆盖范围内的单令牌，避免重复。o'clock 这类撇号词
+    已由常规切词整体识别，不在此处理。
+    """
+    out: list[tuple[str, re.Pattern[str]]] = []
+    for key in index:
+        if key.isalpha():
+            continue
+        if " " not in key and "-" not in key and "." not in key:
+            continue
+        body = r"\s+".join(re.escape(part) for part in key.split(" "))
+        out.append((key, re.compile(rf"(?<![A-Za-z]){body}(?![A-Za-z])", re.IGNORECASE)))
+    # 长词条优先，避免短词条抢占
+    out.sort(key=lambda kv: len(kv[0]), reverse=True)
+    return out
+
+
+def _phrase_matches(
+    paragraphs: list[str], patterns: list[tuple[str, re.Pattern[str]]]
+) -> list[list[tuple[int, int, str, str]]]:
+    """返回每个段落的短语命中：[(start, end, word_norm, surface)]，按位置排序且互不重叠。"""
+    result: list[list[tuple[int, int, str, str]]] = []
+    for text in paragraphs:
+        text = text or ""
+        found: list[tuple[int, int, str, str]] = []
+        for key, pat in patterns:
+            for m in pat.finditer(text):
+                found.append((m.start(), m.end(), key, m.group(0)))
+        found.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+        chosen: list[tuple[int, int, str, str]] = []
+        for st, en, key, surf in found:
+            if any(st < c_en and en > c_st for c_st, c_en, _, _ in chosen):
+                continue
+            chosen.append((st, en, key, surf))
+        result.append(chosen)
+    return result
+
+
 def match_occurrences(
     *,
     article_id: int,
@@ -277,11 +394,34 @@ def match_occurrences(
 ) -> tuple[list[Occurrence], dict[str, Any]]:
     """返回 (出现记录列表, 匹配报告摘要)。index 为 book_id 限定后的词表索引。"""
     tokens_by_para = tokenize(paragraphs)
+    patterns = _phrase_patterns(index)
+    phrases_by_para = _phrase_matches(paragraphs, patterns) if patterns else [[] for _ in paragraphs]
     occurrences: list[Occurrence] = []
     surface_counter: Counter[str] = Counter()
 
     for pi, tokens in enumerate(tokens_by_para):
+        covered: list[tuple[int, int]] = []
+        # 0) 连字符/点号/多词词条整词匹配（如 co-worker、a.m.、information technology）
+        for st, en, key, surf in phrases_by_para[pi]:
+            covered.append((st, en))
+            occurrences.append(
+                Occurrence(
+                    article_id=article_id,
+                    word_id=index[key],
+                    surface_form=surf,
+                    surface_norm=key,
+                    para_index=pi,
+                    start_offset=st,
+                    end_offset=en,
+                    sentence_context=_sentence_at(paragraphs[pi] or "", st, en),
+                    match_method="exact",
+                    confidence=1.0,
+                    review_status="auto",
+                )
+            )
         for t in tokens:
+            if any(t.start < c_en and t.end > c_st for c_st, c_en in covered):
+                continue
             if not t.norm or not any(ch.isalpha() for ch in t.norm):
                 continue
             surface_counter[t.norm] += 1
@@ -332,6 +472,9 @@ def match_occurrences(
     confirmed_ids = {o.word_id for o in occurrences if o.word_id and o.review_status == "auto"}
     pending = [o for o in occurrences if o.review_status == "pending"]
     unmatched = [o for o in occurrences if o.review_status == "none"]
+    pending_counter: Counter[tuple[str, tuple[int, ...]]] = Counter()
+    for o in pending:
+        pending_counter[(o.surface_norm, tuple(o.candidates))] += 1
     report = {
         "token_total": len(occurrences),
         "confirmed_word_count": len(confirmed_ids),
@@ -345,9 +488,10 @@ def match_occurrences(
             for w, c in surface_counter.most_common()
             if w not in index and all(o.surface_norm != w or o.review_status == "none" for o in occurrences)
         ],
+        # 低置信按归一化词形聚合（同一词形的多次出现合并，附候选 word_id）
         "low_confidence_words": [
-            {"surface_norm": o.surface_norm, "candidates": o.candidates, "count": 1}
-            for o in pending
+            {"surface_norm": norm, "candidates": list(cands), "count": cnt}
+            for (norm, cands), cnt in pending_counter.most_common()
         ],
     }
     return occurrences, report
