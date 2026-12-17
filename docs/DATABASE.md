@@ -12,7 +12,7 @@
 | 类型 | SQLite 3，单文件 |
 | 路径 | 本地 `backend/data/app.db`；生产 `/opt/zb2027/data/app.db`（Docker 卷挂载） |
 | 模式 | WAL（读写并发更好，产生 `-wal` / `-shm` 伴随文件） |
-| 表数量 | 33 张（含 1 张多对多关联表 `question_nodes`） |
+| 表数量 | 41 张（含 1 张多对多关联表 `question_nodes`；2026-12-17 真题资料库阶段一新增 8 张） |
 | 建表方式 | SQLAlchemy `Base.metadata.create_all()` + 自研轻量迁移 `ensure_schema()` |
 | 当前数据规模 | 题库 2333 题、知识点 85、科目 4、词书 1（生产，2026-12-16） |
 
@@ -26,6 +26,7 @@
 | 练习与考试 | `practice_sessions`、`practice_items`、`code_submissions`、`mistakes`、`exams`、`exam_questions` |
 | 单词 | `vocab_books`、`vocab_words`、`vocab_progress`、`vocab_review_logs`、`vocab_mistakes`、`vocab_ai_notes` |
 | 杂项/AI/运维 | `notes`、`attachments`、`ai_custom_models`、`ai_threads`、`ai_messages`、`ai_usage_logs`、`access_logs` |
+| 历年真题资料库（阶段一） | `exam_papers`、`exam_paper_files`、`exam_paper_pages`、`parse_batches`、`question_candidates`、`candidate_revisions`、`parse_quality_reviews`、`syllabus_documents`（详见 `docs/13-历年真题资料库方案.md` §5） |
 
 ---
 
@@ -58,6 +59,13 @@ questions, vocab_books, vocab_words, ai_custom_models, study_materials
 users, user_configs（用 user_id 列直接关联，但不走 Mixin）, app_config,
 subjects, knowledge_nodes, access_logs, question_nodes
 ```
+
+**无归属列（真题资料库，仅管理员接口）**：
+```
+exam_papers, exam_paper_files, exam_paper_pages, parse_batches,
+question_candidates, candidate_revisions, parse_quality_reviews, syllabus_documents
+```
+这些表不进入多租户自动作用域，接口一律 `tenancy.require_admin()`；表间外键统一 `ON DELETE RESTRICT`（配合 `PRAGMA foreign_keys=ON` 阻止级联删除），候选题无删除接口（只 `rejected`/`superseded`），试卷只允许「干净卷软删除（`deleted_at`）」或「归档」；审计/留档表只增不删。
 
 > 说明：`subjects` 和 `knowledge_nodes` 是管理员统一维护的结构，所有账号共享；普通账号只能改自己的掌握度（写在 `node_progress`），不能改知识点结构。
 
@@ -157,7 +165,12 @@ subjects, knowledge_nodes, access_logs, question_nodes
 | difficulty / score | int / float | 难度 / 分值 |
 | tags | list | 标签 |
 | stem_hash | str | 题干哈希（导入去重） |
-| is_active | bool | 是否启用 |
+| is_active | bool | 是否启用（真题 `pilot` 卷转正时为 `False`，发布后才 `True`） |
+| source_type | str \| null | 2026-12-17 新增：`official/mock/ai_generated`；存量 2333 题为 `NULL`（未标注） |
+| paper_id | int \| null | 新增：来源试卷 `exam_papers.id`（旧库 ADD COLUMN 无 FK） |
+| source_year | int \| null | 新增：来源年份 |
+| norm_hash | str \| null | 新增：归一化题干 SHA-256（启动回填存量、幂等；新增/导入题目时同步写入） |
+| simhash | int \| null | 新增：归一化题干 64-bit SimHash（有符号存储；近似查重） |
 
 **`question_nodes`（关联表，无归属）** — 题目 ↔ 知识点多对多
 | 字段 | 说明 |

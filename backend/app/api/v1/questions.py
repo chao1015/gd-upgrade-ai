@@ -19,6 +19,7 @@ from app.schemas.content import (
     QuestionPage,
     QuestionUpdate,
 )
+from app.services.question_dedupe import compute_question_hashes
 from app.utils import question_import
 
 router = APIRouter(prefix="/questions", tags=["questions"])
@@ -87,6 +88,7 @@ def _ingest(db: Session, raw: dict, fallback_subject: int | None) -> str:
     data.setdefault("answer", "")
     q = Question(**{k: v for k, v in data.items() if hasattr(Question, k)})
     q.stem_hash = h
+    q.norm_hash, q.simhash = compute_question_hashes(data["stem"])
     _attach_nodes(db, q, node_ids)
     db.add(q)
     db.flush()
@@ -142,6 +144,7 @@ def create_question(payload: QuestionCreate, db: Session = Depends(get_db)) -> Q
     data = payload.model_dump(exclude={"node_ids"})
     q = Question(**data)
     q.stem_hash = stem_hash(payload.stem)
+    q.norm_hash, q.simhash = compute_question_hashes(payload.stem)
     _attach_nodes(db, q, payload.node_ids)
     db.add(q)
     db.commit()
@@ -232,6 +235,7 @@ def update_question(
         setattr(q, key, value)
     if "stem" in data and data["stem"]:
         q.stem_hash = stem_hash(q.stem)
+        q.norm_hash, q.simhash = compute_question_hashes(q.stem)
     if node_ids is not None:
         _attach_nodes(db, q, node_ids)
     db.commit()

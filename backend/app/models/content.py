@@ -108,6 +108,13 @@ class Question(SharedMixin, Base):
     score: Mapped[float] = mapped_column(Float, default=2.0)
     tags: Mapped[list | None] = mapped_column(JSON)
     stem_hash: Mapped[str | None] = mapped_column(String(64))
+    # 历年真题资料库（v3）：来源区分与相似度查重字段，全部可空；
+    # 历史存量题保持 NULL（未标注），不会被误标为官方真题。
+    source_type: Mapped[str | None] = mapped_column(String(16))
+    paper_id: Mapped[int | None] = mapped_column(Integer)
+    source_year: Mapped[int | None] = mapped_column(Integer)
+    norm_hash: Mapped[str | None] = mapped_column(String(64))
+    simhash: Mapped[int | None] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc, onupdate=now_utc)
@@ -119,6 +126,10 @@ class Question(SharedMixin, Base):
     __table_args__ = (
         Index("idx_q_subject", "subject_id", "type", "difficulty"),
         Index("idx_q_hash", "stem_hash"),
+        Index("idx_q_source", "source_type", "source_year"),
+        Index("idx_q_paper", "paper_id"),
+        Index("idx_q_normhash", "norm_hash"),
+        Index("idx_q_simhash", "simhash"),
     )
 
 

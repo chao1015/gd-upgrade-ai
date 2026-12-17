@@ -5,6 +5,21 @@
 
 ---
 
+## 历年真题资料库 · 阶段一（2026-12-17，本地完成，未部署）
+
+- 按 `docs/13-历年真题资料库方案.md` **v3** 开工，完成「数据库 + 文件上传 + 权限 + 原始文件安全」底座（仅管理员可用，不动现有业务与存量数据）
+- 数据库：新增 8 张表（第 34–41 张，`DATABASE.md` 33 → 41）`exam_papers`（来源/版权/`publish_status` 默认 `pilot`/软删标记）、`exam_paper_files`（`storage_key + storage_backend`，不存绝对路径）、`exam_paper_pages`、`parse_batches`、`question_candidates`（含题面与答案来源字段）、`candidate_revisions`、`parse_quality_reviews`、`syllabus_documents`；`questions` 仅增 5 个可空列 `source_type/paper_id/source_year/norm_hash/simhash`（存量题保持 NULL）；表间外键全部 `ON DELETE RESTRICT`；`migrate.py` 补列/补索引，启动对存量题幂等回填归一化指纹（不阻塞启动；附 `scripts/backfill_question_hashes.py` 手工补跑）
+- 存储：新增 `services/storage.py`（`LocalStorage` 完整 + `S3Storage` 预留骨架 + `get_storage()` 工厂）；本地文件 600/目录 700、key 路径穿越校验；对象存储密钥只读 `.env`
+- 查重指纹：新增 `services/question_dedupe.py`（NFKC/去 Markdown/去题号/去空白与中英标点归一化 + `norm_hash` + 64-bit SimHash + 汉明距离 + 3-gram Jaccard）；新增/导入/改题干同步写入 `questions.norm_hash/simhash`
+- 接口：新增 `/api/exam-bank` 模块 11 个端点（`POST/GET /papers`、`GET/PATCH/DELETE /papers/{id}`、`POST /papers/{id}/archive`、`POST /papers/{id}/files`、`GET /files/{id}` 流式读取、`GET /papers/{id}/pages`、`GET /papers/{id}/audit`、`GET /storage`），全部 `require_admin()`；上传校验扩展名白名单 + magic + 50MB/30 个/200MB/5GB 配额；同卷 sha256 重复 409、跨卷重复只提示；归档下架该卷题目；仅干净卷可软删（有候选/批次/审计/转正题返回 409）；审计日志 `data/logs/exam_bank_audit.jsonl` 记录上传/编辑/归档/软删/预览/下载
+- 前端：新增 `/exam-bank`「真题资料库」管理员页面（筛选、存储用量、上传弹窗含题目卷/答案卷与来源版权字段、文件预览入口、归档/软删/审计时间线）；侧栏导航按管理员角色显示入口；新增 `api/examBank.ts`
+- 测试：新增 `tests/test_exam_bank.py` 10 个用例；后端 **103 passed**；前端 `npm run typecheck && npm run build` 通过（产物 `index-DnWbr-ij.js`）
+- 同步文档：`API.md`（17 模块 / 150 端点）、`DATABASE.md`（41 张表）、`SECURITY.md`（§6.1）、`TESTING.md`（103 用例）、`CHANGELOG.md`
+- 待办（后续阶段）：原文提取/AI 拆题/审核工作台（阶段二）、查重/答案核定/转正/溯源/质量统计（阶段三）、2–3 份真实试卷试点（阶段四）、发布/统计/检索/批量导入与上线（阶段五）
+- 试点资料已核对（`G:/专升本资料`）：2024、2025 高数题目卷为有文本层的 PDF（带公众号水印），两份答案卷为 CamScanner 扫描图片（无文本层，需视觉模型或人工录入），来源为公众号渠道，版权状态需按实际选择（`unknown` 不可转正 / `internal_use` 需确认授权）
+
+---
+
 ## 界面微调：切换账号弹窗位置 + 「复习资料」更名「网盘资料」（2026-12-17，未发布）
 
 - 「切换账号」弹窗从屏幕正中改为**右上角浮层**（`Modal` 新增 `placement="top-right"` 属性）：不再遮挡页面中间的练习设置，打开后一眼可见；其余弹窗仍保持居中不变

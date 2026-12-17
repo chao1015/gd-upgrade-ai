@@ -1,6 +1,6 @@
 # API 接口清单
 
-> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **139 个端点**，分 16 个模块。
+> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **150 个端点**，分 17 个模块（含真题资料库阶段一 11 个）。
 > 本地开发文档：`http://127.0.0.1:8000/docs`（FastAPI 自动生成 Swagger）。
 > 配套：[ARCHITECTURE.md](ARCHITECTURE.md)、[DATABASE.md](DATABASE.md)。
 
@@ -264,7 +264,33 @@
 - 校验：`url` 只接受 `http://` 或 `https://` 开头（拒绝 `javascript:` 等协议）；`provider` 未传时按域名自动识别（夸克/百度/阿里云盘/天翼云盘/123云盘/蓝奏云/其他网盘）。
 - 响应白名单：不含 `owner_id` / `user_id` 等归属字段。
 
-## 17. 接口核对方法
+## 17. 真题资料库 `/api/exam-bank`（阶段一，11）
+
+管理员上传历年真题资料（题目卷 / 答案卷）的底座：仅业务管理员可访问（全部接口先 `tenancy.require_admin()`，普通账号 403、未登录 401）。阶段一不解析、不生成候选、不转正；解析/审核/发布/统计在后续阶段实现。
+
+| 方法 | 路径 | 用途 | 备注 |
+|---|---|---|---|
+| POST | `/exam-bank/papers` | 新建试卷并上传文件 | `multipart/form-data`：表单 `subject_id,title,paper_kind,source_note,copyright_status` 必填（`title/source_note` 非空、`paper_kind ∈ official/mock/ai_generated`、`copyright_status ∈ public_domain/authorized/internal_use/unknown/restricted`；`authorized` 必须给 `rights_holder`）；可选 `year(1990–2100),exam_name,province,source_url(http/https),source_org,obtained_at,obtained_via,license_note,total_score,duration_min`；文件字段 `files`（题目卷，可多次）与 `answer_files`（答案卷，可多次）。返回 `{paper, files, warnings}`；`publish_status` 固定初始 `pilot` |
+| GET | `/exam-bank/papers` | 试卷列表（分页） | 筛选 `subject_id,year,paper_kind,status,copyright_status,publish_status,q,include_deleted`；默认隐藏软删（`deleted_at IS NOT NULL`）；返回 `{total,page,size,items}` |
+| GET | `/exam-bank/papers/{id}` | 试卷详情 | 含 `files`（文件列表）、文件/候选/批次计数、发布与版权信息；软删后 404 |
+| PATCH | `/exam-bank/papers/{id}` | 修改元数据/版权/来源 | JSON；改 `paper_kind` 必须带 `confirm=true`，否则 400；合并后 `copyright_status='authorized'` 但 `rights_holder` 为空返回 422；写审计 |
+| POST | `/exam-bank/papers/{id}/archive` | 归档（下架） | 置 `status='archived'`，同步把该卷已转正题 `is_active=False`；保留文件与记录；写审计 |
+| DELETE | `/exam-bank/papers/{id}` | 软删除 | 仅零候选、零批次、零修订/审核、零抽样核验、零转正题的干净卷允许；否则 409 只能归档。只置 `deleted_at/deleted_by`，无硬删除；写审计 |
+| POST | `/exam-bank/papers/{id}/files` | 追加文件 | 表单 `role ∈ paper/answer` + `files`；归档卷 409、同卷 sha256 重复 409；写审计 |
+| GET | `/exam-bank/files/{file_id}` | 鉴权流式读取原始文件 | `?inline=1` 预览（`inline`）否则附件下载；`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`；每次访问记录审计（`preview`/`download`，含操作人、IP、file_id）；所属试卷软删后 404 |
+| GET | `/exam-bank/papers/{id}/pages` | 原文分页 | 阶段一恒为空列表（提取在阶段二写入 `exam_paper_pages`） |
+| GET | `/exam-bank/papers/{id}/audit` | 按卷审计时间线 | 返回 `{paper_id,total,events}`，事件含 `upload/upload_files/preview/download/update/archive/soft_delete` |
+| GET | `/exam-bank/storage` | 存储用量与配额 | `{backend,storage_usage_bytes,quota_bytes,quota_exceeded,paper_count,file_count}`；不返回服务器绝对路径 |
+
+**上传与配额约定（阶段一）**
+
+- 扩展名白名单 `.pdf/.docx/.png/.jpg/.jpeg/.webp/.bmp` + magic 字节校验（`%PDF-`、`PK\x03\x04`、图片头）；文件名仅清洗后回显，落盘用随机 `uuid + 原扩展名`，是否匹配由 `file_kind`/`mime` 决定；单文件默认 50MB、单卷 30 个文件 / 200MB、全库 5GB 配额（`EXAM_*` 环境变量可调）；超限 413、类型/魔数不符 400。
+- 同一试卷内 `sha256` 重复（含同一次上传的多份相同文件）返回 409；与**其他试卷**的文件 sha256 相同不拦截，在 `warnings` 中提示。
+- 文件落盘经存储抽象层 `services/storage.py`：`storage_backend` 默认 `local`（根目录 `UPLOAD_DIR`，文件 600、目录 700）；`s3` 为预留骨架（未装 `boto3` 时明确报 503，不影响 local）。对象存储密钥只读 `.env`，不入库、不下发前端。
+- 全部 HTTP 写入（上传/编辑/归档/软删）与文件读取（预览/下载）写应用审计日志 `data/logs/exam_bank_audit.jsonl`（JSON Lines，只追加；`GET /papers/{id}/audit` 逐行读取）。
+- 试卷 `publish_status` 默认 `pilot`；本阶段无发布接口，`pilot` 卷后续转正题写入 `is_active=False`，普通用户不可见。
+
+## 18. 接口核对方法
 
 文档可能随版本演进滞后，接手者应随时以源码为权威来源核对：
 

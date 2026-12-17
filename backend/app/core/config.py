@@ -63,6 +63,31 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 10
 
+    # ---- 历年真题资料库（阶段一：上传/存储/审计相关配置，均非密钥） ----
+    # 本地文件存储根目录（测试可覆盖为临时目录）
+    upload_root: Path = UPLOAD_DIR
+    # 资料库应用审计日志（下载/预览/发布/归档等 JSON Lines，可用于按卷审计导出）
+    exam_audit_log: Path = DATA_DIR / "logs" / "exam_bank_audit.jsonl"
+    exam_upload_max_mb: int = 50
+    exam_paper_max_files: int = 30
+    exam_paper_max_mb: int = 200
+    exam_storage_quota_mb: int = 5120
+    exam_parse_model: str = ""
+    exam_dup_hamming: int = 3
+    exam_dup_jaccard: float = 0.82
+    exam_sample_ratio: float = 0.1
+    exam_sample_min: int = 5
+    exam_batch_max_papers: int = 10
+    # 存储抽象层：local（默认）/ s3（预留，需另装 boto3）；对象存储密钥只放 .env
+    storage_backend: str = "local"
+    s3_endpoint: str = ""
+    s3_region: str = ""
+    s3_bucket: str = ""
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_prefix: str = "zb2027/"
+    s3_presign_ttl: int = 300
+
 
 settings = Settings()
 

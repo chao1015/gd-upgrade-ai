@@ -209,6 +209,20 @@ normal GET /api/system/backups/not-exists.db -> 404（说明没有 403 管理员
 | `POST /api/questions/import-file`（题库 CSV/XLSX） | `MAX_UPLOAD_MB` 默认 **10MB** | 仅 CSV / XLSX（`openpyxl read_only=True, data_only=True`，不执行宏） | 仅内存解析 | 坏行逐行报错不中断 |
 | `POST /api/vocab/import/preview`（词书 CSV/XLSX/TXT/APKG） | `max(MAX_UPLOAD_MB, 20)` = **20MB** | 按扩展名/魔数；XLSX 只读；APKG 用 `zipfile` 只读取 `collection.anki2/anki21` 条目写入 `mkstemp` 临时文件，用完即删 | 临时 `.anki2` 文件（系统临时目录，随机名） | 未见路径穿越/任意写；**未限制解压后体积**（zip bomb 可致内存/CPU 消耗） |
 
+### 6.1 真题资料库原始文件（阶段一，2026-12-17）
+
+| 项 | 现状 |
+|---|---|
+| 权限 | `/api/exam-bank/*` 全部接口仅业务管理员（`tenancy.require_admin()`）：普通账号 403、匿名 401；不属于 `/api/admin/*` 后台票体系 |
+| 上传校验 | 扩展名白名单 `.pdf/.docx/.png/.jpg/.jpeg/.webp/.bmp` + **magic 字节校验**（`%PDF-` / `PK\x03\x04` / 图片头）+ 单文件 50MB + 单卷 30 个/200MB + 全库 5GB 配额（`EXAM_*` 可配）；超限 413、类型/魔数不符 400 |
+| 落盘 | 经 `services/storage.py` 抽象层；`storage_key = exam_papers/{paper_id}/{uuid}{ext}`（随机名，不拼原文件名，`..`/绝对路径/反斜杠/冒号一律拒绝）；本地文件 600、子目录 700；数据库不存绝对路径，只存 `storage_key + storage_backend` |
+| 读取 | `GET /api/exam-bank/files/{id}` 鉴权流式返回（64KB 分块），支持 `?inline=1` 预览；`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`；不挂静态目录、Nginx 只反代 `/api`，普通用户无法拿到原始 PDF/Word/图片 |
+| 下载审计 | 每次预览/下载写 `data/logs/exam_bank_audit.jsonl`（`paper_id,file_id,filename,actor_id,actor_name,ip,at`，只追加），可按卷 `GET /papers/{id}/audit` 查看 |
+| 元数据与版权 | `source_note`、`copyright_status`、`paper_kind` 上传必填；`authorized` 必须填 `rights_holder`；`source_url` 只接受 http/https，`javascript:` 等 422 |
+| 审计不可删 | `exam_paper_files / exam_paper_pages / question_candidates / candidate_revisions / parse_quality_reviews / parse_batches` 外键 `ON DELETE RESTRICT`（SQLite `PRAGMA foreign_keys=ON` 已开启）+ ORM 无 `delete-orphan`；候选题无删除接口（仅 `rejected/superseded`）；试卷仅「零候选/零批次/零审计/零转正题的干净卷」可软删（`deleted_at`），有历史只能归档；直接 SQL 删父行报 `IntegrityError`（测试覆盖） |
+| 试点隔离 | 试卷 `publish_status` 默认 `pilot`；后续转正题写 `is_active=False`，现有题库/练习/组卷/统计查询天然不返回；须管理员显式发布才对普通用户可见 |
+| 已知限制 | ① 阶段一尚未接入解析/候选/转正/发布接口，原始文件管理与审计已就位；② 软删后物理文件保留不自动清理，靠 `GET /storage` 查看用量；③ 对象存储 `s3` 为预留骨架，密钥仅读 `.env`，未安装 boto3 时明确报错不降级；④ 上传仅管理员可用，未接病毒扫描（PDF/图片由管理员渠道提供，需控制来源可信） |
+
 其他：
 
 - 上传文件名仅用于判断扩展名，不用于拼接存储路径（无目录穿越风险）。

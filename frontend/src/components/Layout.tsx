@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { authApi } from '../api/auth'
 import { api } from '../api/client'
 import type { AppConfig } from '../api/types'
 import UserMenu from './UserMenu'
@@ -17,6 +18,7 @@ const NAV = [
   { to: '/vocab', label: '英语单词', icon: ICONS.vocab },
   { to: '/review', label: '复习', icon: ICONS.repeat },
   { to: '/materials', label: '网盘资料', icon: ICONS.folder },
+  { to: '/exam-bank', label: '真题资料库', icon: ICONS.shield, adminOnly: true },
   { to: '/stats', label: '数据', icon: ICONS.chart },
   { to: '/settings', label: '设置', icon: ICONS.gear },
 ]
@@ -56,10 +58,18 @@ export default function Layout() {
   const [theme, setTheme] = useState(
     () => (localStorage.getItem('zb-theme') === 'dark' ? 'dark' : 'light'),
   )
+  const [isAdmin, setIsAdmin] = useState(false)
   const days = useDaysLeft()
   const location = useLocation()
 
   useEffect(() => setOpen(false), [location.pathname])
+
+  useEffect(() => {
+    authApi
+      .status()
+      .then((s) => setIsAdmin(s.user?.role === 'admin'))
+      .catch(() => undefined)
+  }, [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -69,7 +79,7 @@ export default function Layout() {
 
   const navList = (
     <nav className="flex flex-col gap-0.5 px-2">
-      {NAV.map((item) => (
+      {NAV.filter((item) => !item.adminOnly || isAdmin).map((item) => (
         <NavLink
           key={item.to}
           to={item.to}

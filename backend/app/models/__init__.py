@@ -2,6 +2,16 @@
 
 from app.models.account import User, UserConfig
 from app.models.content import KnowledgeNode, Question, StudyMaterial, Subject, question_nodes
+from app.models.exam_bank import (
+    CandidateRevision,
+    ExamPaper,
+    ExamPaperFile,
+    ExamPaperPage,
+    ParseBatch,
+    ParseQualityReview,
+    QuestionCandidate,
+    SyllabusDocument,
+)
 from app.models.learning import NodeProgress, Plan, PlanTask, ReviewItem, ReviewLog, StudySession
 from app.models.misc import (
     AccessLog,
@@ -34,6 +44,14 @@ __all__ = [
     "User",
     "UserConfig",
     "AccessLog",
+    "CandidateRevision",
+    "ExamPaper",
+    "ExamPaperFile",
+    "ExamPaperPage",
+    "ParseBatch",
+    "ParseQualityReview",
+    "QuestionCandidate",
+    "SyllabusDocument",
     "AICustomModel",
     "AIMessage",
     "AIThread",

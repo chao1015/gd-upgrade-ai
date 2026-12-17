@@ -4,6 +4,7 @@ from app.api.v1 import (
     admin,
     ai,
     auth,
+    exam_bank,
     exams,
     knowledge,
     materials,
@@ -35,6 +36,7 @@ for module in (
     plans,
     vocab,
     materials,
+    exam_bank,
     ai,
     admin,
 ):

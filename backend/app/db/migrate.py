@@ -54,6 +54,17 @@ _merge(
     },
 )
 _merge("ai_messages", {"meta": "JSON"})
+# 历年真题资料库（v3）：questions 只增 5 个可空列，存量题保持 NULL（未标注来源）
+_merge(
+    "questions",
+    {
+        "source_type": "VARCHAR(16)",
+        "paper_id": "INTEGER",
+        "source_year": "INTEGER",
+        "norm_hash": "VARCHAR(64)",
+        "simhash": "INTEGER",
+    },
+)
 
 # 新增索引：表名 -> {索引名: (列, ...)}
 ADDED_INDEXES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -67,6 +78,13 @@ ADDED_INDEXES: dict[str, dict[str, tuple[str, ...]]] = {
     **{
         t: {f"idx_{t}_owner": ("owner_id",)}
         for t in _SHARED_TABLES
+    },
+    # 历年真题资料库：新增来源/查重列的索引（旧库补建）
+    "questions": {
+        "idx_q_source": ("source_type", "source_year"),
+        "idx_q_paper": ("paper_id",),
+        "idx_q_normhash": ("norm_hash",),
+        "idx_q_simhash": ("simhash",),
     },
 }
 

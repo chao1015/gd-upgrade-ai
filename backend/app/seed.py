@@ -45,6 +45,15 @@ def create_all() -> None:
     added = ensure_schema(engine)
     if added:
         print(f"[db] 已补列与索引: {', '.join(added)}")
+    # 历年真题资料库：回填存量题目的归一化查重指纹（只补空值、幂等；失败不阻塞启动）
+    try:
+        from app.services.question_dedupe import backfill_question_hashes
+
+        n = backfill_question_hashes(engine)
+        if n:
+            print(f"[db] 已回填题目归一化指纹: {n} 条")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[db] 题目指纹回填失败（不影响启动）：{exc}")
 
 
 def seed_if_empty(db: Session) -> None:

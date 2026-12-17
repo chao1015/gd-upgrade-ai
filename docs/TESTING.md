@@ -37,7 +37,7 @@ python -m pytest -k "login or tenancy" -q
 python -m pytest --collect-only -q
 ```
 
-**最近一次实测结果（2026-12-17）**：`93 passed, 1 warning in 15.27s`
+**最近一次实测结果（2026-12-17）**：`103 passed, 1 warning in 19.04s`
 （1 条 warning 来自 Starlette 对 httpx 的弃用提示，不影响结果。）
 
 ### 前端检查
@@ -75,7 +75,9 @@ npm run build
 | `tests/test_zz_ai_import.py` | 14 | 自导入 API：密钥加密落库、前端不可见明文、非法输入拒绝、导入模型进入清单并可设默认/视觉、更新删除、404、实际调用上游（mock）、探活不泄露密钥、secret_store 往返与掩码 |
 | `tests/test_migration.py` | 1 | 数据库迁移 `ensure_schema`：临时旧库补归属列/索引、旧全局唯一约束无损重建为按用户复合唯一、数据不丢、幂等、新约束生效 |
 
-合计 **93 个用例**（与最近一次实测一致）。
+| `tests/test_exam_bank.py` | 10 | 历年真题资料库阶段一：权限（匿名 401/普通 403/管理员 200）、归一化查重与 SimHash（10 种变体同指纹）、上传元数据/来源/版权校验（422）、扩展名与 magic 校验（400）、无文件/配额/大小/文件数限制（413/400）、同卷 sha256 重复（409）与跨卷重复提示（warnings）、流式下载/预览与审计时间线、PATCH 来源类型二次确认与授权必填、归档下架题目、软删干净卷与列表隐藏、有批次/转正题时 409 + 数据库 `ON DELETE RESTRICT`（`IntegrityError`）、存储抽象层与路径穿越防护、S3 骨架报错、迁移补列/补索引/指纹回填幂等、存量列保持 NULL、新增/导入题目同步写入 `norm_hash/simhash` |
+
+合计 **103 个用例**（与最近一次实测一致）。
 
 ---
 
@@ -205,7 +207,7 @@ npm run build
 ## 11. 提交前检查清单（建议每个 PR / 交付都跑）
 
 ```bash
-cd backend && python -m pytest -q          # 最近实测：93 passed
+cd backend && python -m pytest -q          # 最近实测：103 passed
 cd ../frontend && npm run build            # 类型检查 + 构建 + 生成 SW
 git status --short                          # 确认无 .env / *.db / 日志 / 上传文件被追踪
 ```
