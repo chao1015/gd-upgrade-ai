@@ -75,6 +75,8 @@ class Settings(BaseSettings):
     exam_parse_model: str = ""
     # 阶段二：解析分块大小（字符数）与单次输出上限
     exam_parse_chunk_chars: int = 6000
+    # 答案卷分块更小：答案抽取输出（含推导/原文片段）容易撞单次输出上限被截断成非法 JSON
+    exam_answer_chunk_chars: int = 2800
     exam_parse_max_tokens: int = 4000
     exam_dup_hamming: int = 3
     exam_dup_jaccard: float = 0.82

@@ -948,3 +948,199 @@ def test_answer_not_in_options_and_missing_format_rejected(monkeypatch):
         assert _cands(admin, pid2)["total"] == 0
     finally:
         admin.__exit__(None, None, None)
+
+
+def test_truncated_json_falls_back_to_page_level_chunks(monkeypatch):
+    """题目卷/答案卷整卷调用返回被截断的非法 JSON 时，按页拆分重试，不整卷失败。"""
+    from app.core.config import settings
+
+    holder = {"nid": 0}
+    # 让答案卷两页落进同一个初始分块，从而触发截断 → 拆分重试路径
+    monkeypatch.setattr(settings, "exam_answer_chunk_chars", 6000)
+
+    def q_item(seq: str, stem: str, raw_text: str, page_no: int) -> dict:
+        return {
+            "seq": seq,
+            "section": "一、单项选择题",
+            "type": "single",
+            "stem": stem,
+            "options": [
+                {"key": "A", "text": "1"},
+                {"key": "B", "text": "2"},
+                {"key": "C", "text": "3"},
+                {"key": "D", "text": "4"},
+            ],
+            "answer": None,
+            "analysis": None,
+            "score": 3,
+            "difficulty": 2,
+            "node_ids": [holder["nid"]],
+            "confidence": "high",
+            "stem_page_no": page_no,
+            "raw_text": raw_text,
+        }
+
+    def handle(messages, kwargs):
+        user = messages[1]["content"]
+        two_pages = "原文页码 1" in user and "原文页码 2" in user
+        if _is_question_call(messages):
+            if two_pages:
+                return '{"questions":[{"seq":"1","stem":'  # 模拟输出截断
+            if "原文页码 1" in user:
+                return json.dumps(
+                    {"questions": [q_item("1", "Compute 1+1.", "1. Compute 1+1.", 1)]},
+                    ensure_ascii=False,
+                )
+            return json.dumps(
+                {"questions": [q_item("2", "Compute 2+2.", "2. Compute 2+2.", 2)]},
+                ensure_ascii=False,
+            )
+        if _is_answer_call(messages):
+            if two_pages:
+                return '{"answers":[{"seq":"1","answer":'  # 模拟输出截断
+            if "原文页码 1" in user:
+                return json.dumps(
+                    {"answers": [{"seq": "1", "answer": "A", "page_no": 1, "raw_text": "1. Answer: A"}]},
+                    ensure_ascii=False,
+                )
+            return json.dumps(
+                {"answers": [{"seq": "2", "answer": "B", "page_no": 2, "raw_text": "2. Answer: B"}]},
+                ensure_ascii=False,
+            )
+        raise AssertionError("unexpected AI call")
+
+    admin, sid, nid = _setup(monkeypatch, lambda m, k: "")
+    holder["nid"] = nid
+    fake = FakeAI(handle)
+    monkeypatch.setattr(ai_service, "complete", fake)
+    try:
+        paper_pages = [
+            "2024 Math Paper\n1. Compute 1+1.\nA. 1\nB. 2\nC. 3\nD. 4\n",
+            "2024 Math Paper\n2. Compute 2+2.\nA. 2\nB. 3\nC. 4\nD. 5\n",
+        ]
+        answer_pages = [
+            "Math Answers\n1. Answer: A\n",
+            "Math Answers\n2. Answer: B\n",
+        ]
+        pid = _upload(admin, sid, _make_pdf(paper_pages), _make_pdf(answer_pages))
+        assert _parse(admin, pid).status_code == 202
+        st = admin.get(f"/api/exam-bank/papers/{pid}/parse-status").json()
+        assert st["latest_batch"]["status"] == "succeeded", st["latest_batch"]["error"]
+
+        items = _cands(admin, pid)["items"]
+        by_seq = {c["seq"]: c for c in items}
+        assert set(by_seq) == {"1", "2"}
+        assert by_seq["1"]["answer"] == "A"
+        assert by_seq["1"]["answer_origin"] == "official"
+        assert by_seq["1"]["answer_page_no"] == 1
+        assert by_seq["2"]["answer"] == "B"
+        assert by_seq["2"]["answer_origin"] == "official"
+        assert by_seq["2"]["answer_page_no"] == 2
+        assert "答案匹配不确定" not in by_seq["1"]["review_flags"]
+        assert "答案匹配不确定" not in by_seq["2"]["review_flags"]
+
+        # 截断后各多一次整卷调用 + 两次单页调用
+        ans_calls = [c for c in fake.calls if _is_answer_call(c["messages"])]
+        q_calls = [c for c in fake.calls if _is_question_call(c["messages"])]
+        assert len(ans_calls) == 3
+        assert len(q_calls) == 3
+    finally:
+        admin.__exit__(None, None, None)
+
+
+def test_truncated_json_falls_back_to_page_level_chunks(monkeypatch):
+    """题目卷/答案卷整卷调用返回被截断的非法 JSON 时，按页拆分重试，不整卷失败。"""
+    from app.core.config import settings
+
+    holder = {"nid": 0}
+    # 让答案卷两页落进同一个初始分块，从而触发截断 → 拆分重试路径
+    monkeypatch.setattr(settings, "exam_answer_chunk_chars", 6000)
+
+    def q_item(seq: str, stem: str, raw_text: str, page_no: int) -> dict:
+        return {
+            "seq": seq,
+            "section": "一、单项选择题",
+            "type": "single",
+            "stem": stem,
+            "options": [
+                {"key": "A", "text": "1"},
+                {"key": "B", "text": "2"},
+                {"key": "C", "text": "3"},
+                {"key": "D", "text": "4"},
+            ],
+            "answer": None,
+            "analysis": None,
+            "score": 3,
+            "difficulty": 2,
+            "node_ids": [holder["nid"]],
+            "confidence": "high",
+            "stem_page_no": page_no,
+            "raw_text": raw_text,
+        }
+
+    def handle(messages, kwargs):
+        user = messages[1]["content"]
+        two_pages = "原文页码 1" in user and "原文页码 2" in user
+        if _is_question_call(messages):
+            if two_pages:
+                return '{"questions":[{"seq":"1","stem":'  # 模拟输出截断
+            if "原文页码 1" in user:
+                return json.dumps(
+                    {"questions": [q_item("1", "Compute 1+1.", "1. Compute 1+1.", 1)]},
+                    ensure_ascii=False,
+                )
+            return json.dumps(
+                {"questions": [q_item("2", "Compute 2+2.", "2. Compute 2+2.", 2)]},
+                ensure_ascii=False,
+            )
+        if _is_answer_call(messages):
+            if two_pages:
+                return '{"answers":[{"seq":"1","answer":'  # 模拟输出截断
+            if "原文页码 1" in user:
+                return json.dumps(
+                    {"answers": [{"seq": "1", "answer": "A", "page_no": 1, "raw_text": "1. Answer: A"}]},
+                    ensure_ascii=False,
+                )
+            return json.dumps(
+                {"answers": [{"seq": "2", "answer": "B", "page_no": 2, "raw_text": "2. Answer: B"}]},
+                ensure_ascii=False,
+            )
+        raise AssertionError("unexpected AI call")
+
+    admin, sid, nid = _setup(monkeypatch, lambda m, k: "")
+    holder["nid"] = nid
+    fake = FakeAI(handle)
+    monkeypatch.setattr(ai_service, "complete", fake)
+    try:
+        paper_pages = [
+            "2024 Math Paper\n1. Compute 1+1.\nA. 1\nB. 2\nC. 3\nD. 4\n",
+            "2024 Math Paper\n2. Compute 2+2.\nA. 2\nB. 3\nC. 4\nD. 5\n",
+        ]
+        answer_pages = [
+            "Math Answers\n1. Answer: A\n",
+            "Math Answers\n2. Answer: B\n",
+        ]
+        pid = _upload(admin, sid, _make_pdf(paper_pages), _make_pdf(answer_pages))
+        assert _parse(admin, pid).status_code == 202
+        st = admin.get(f"/api/exam-bank/papers/{pid}/parse-status").json()
+        assert st["latest_batch"]["status"] == "succeeded", st["latest_batch"]["error"]
+
+        items = _cands(admin, pid)["items"]
+        by_seq = {c["seq"]: c for c in items}
+        assert set(by_seq) == {"1", "2"}
+        assert by_seq["1"]["answer"] == "A"
+        assert by_seq["1"]["answer_origin"] == "official"
+        assert by_seq["1"]["answer_page_no"] == 1
+        assert by_seq["2"]["answer"] == "B"
+        assert by_seq["2"]["answer_origin"] == "official"
+        assert by_seq["2"]["answer_page_no"] == 2
+        assert "答案匹配不确定" not in by_seq["1"]["review_flags"]
+        assert "答案匹配不确定" not in by_seq["2"]["review_flags"]
+
+        # 截断后各多一次整卷调用 + 两次单页调用
+        ans_calls = [c for c in fake.calls if _is_answer_call(c["messages"])]
+        q_calls = [c for c in fake.calls if _is_question_call(c["messages"])]
+        assert len(ans_calls) == 3
+        assert len(q_calls) == 3
+    finally:
+        admin.__exit__(None, None, None)

@@ -5,7 +5,17 @@
 
 ---
 
-## 历年真题资料库 · 阶段三 + 阶段五（2026-12-17，本地完成，未部署）
+## 历年真题资料库 · 阶段四试点 + 上线（2026-12-17，已部署上线）
+
+- **部署上线**：阶段三/五（`8c541e3`）打包 `backend/app` + `frontend/dist` 上传 `/opt/zb2027`，线上备份 `backups/pre-exambank-20261217-205502/`（backend app、frontend dist、db 备份）→ `docker compose up -d --build` → 线上验证通过（容器 healthy；openapi exam-bank 35 个路径含 20 个新端点；8 张新表与 `questions` 5 列存在；行数不变 users=3 / questions=2333 / vocab_words=3003 / study_materials=7 / exam_papers=0；`index-nn4KxhVB.js` 200；匿名 exam-bank 接口 401；前端含「质量与核验」「核定答案」「真题分析」）
+- **试点暴露并修复：线上镜像缺 Pillow**：`ocr_local.prepare_image` 依赖 Pillow 但 `requirements.txt` 漏项（本地恰好装有未暴露），扫描答案卷视觉转写报「服务端缺少图片处理库（Pillow）」；补 `pillow>=10.0.0`（`17bbf7e`）、重建镜像上线并验证 `PIL 13.0.0`
+- **试点暴露并修复：答案卷输出截断导致整卷失败**：2025 答案卷 4 页整卷送模型，输出撞 4000 tokens 上限成非法 JSON；新增 `exam_answer_chunk_chars: int = 2800`（答案卷分块小于题目卷 6000）、题目/答案抽取遇格式异常按页对半拆分降级重试（单页仍失败才抛错）；强化答案提示词（逐题覆盖含填空/计算/证明、`answer` 取原文最终结果逐字片段并含于 `raw_text`）；修复前 2024 仅抽到 5 条选择题答案，修复后 2024 20/20、2025 20/20；新增回归测试 `test_truncated_json_falls_back_to_page_level_chunks`，后端 **119 passed**
+- **阶段四试点（隔离库副本，不动生产）**：在生产机隔离试点库 `/opt/zb2027/data/pilot/app.db`（生产库 `.backup` 副本 + `UPLOAD_ROOT`/`EXAM_AUDIT_LOG` 覆盖）跑 2024、2025 广东专升本高等数学各 20 题；详细结果见 `docs/14-真题资料库试点报告.md`：2/2 卷成功，扫描答案卷 8 页全部 `vision_ocr`；官方答案匹配 39/40（97.5%，2024 100% / 2025 95%，1 题 inferred 未转正）；39 题转正但全部 `is_active=0`（pilot）；抽样 10 条待人工核验；普通用户题库不含试点题、检索/质量接口 403；官方统计 0 题、`/stats/pilot` 单列 39 题；单卷约 44s、约 2.25 万 tokens，费用 0（模型单价未配置）
+- **试点结论**：达到「小批量试点可继续」但**未达直接批量导入标准**——前置项：补建高等数学知识点树（线上科目 3 节点数为 0，40 候选 100% 带「知识点未标注」、`approve-clean` 通过 0 题）、人工提交 10 条抽样核验、配置模型单价并确认版权授权；隔离试点目录 `/opt/zb2027/data/pilot/` 保留供复核，生产库未写入试点数据
+
+---
+
+## 历年真题资料库 · 阶段三 + 阶段五（2026-12-17，已部署上线）
 
 - 按 `docs/13-历年真题资料库方案.md` v3 完成「查重 + 核定答案 + 转正 + 发布 + 溯源 + 抽样核验 + 双口径质量统计」与「官方口径统计 + 检索 + 考纲」，仍不修改存量 2333 题与用户/学习记录；试卷默认 `pilot`（转正题 `is_active=False`，普通用户不可见）
 - 查重 `services/exam_dedupe.py`：两级判定（`norm_hash` 精确重复不可 force；SimHash 汉明距离 ≤3 且 3-gram Jaccard ≥0.82 近似重复需 `force+理由`）；范围 = 全库全局题（含本卷已转正题）+ 其他试卷当前生效批次候选，排除本卷历史批次与 `superseded/rejected`；解析落库后自动打标（精确 → `duplicate` + `重复题`，近似 → `similarity_score` + `疑似重复`），转正时强制再查一次；新增 `GET /candidates/{id}/similar`
@@ -23,7 +33,7 @@
 - 前端：审核工作台新增核定答案/通过（相似重复 force+理由、主观题无标答勾选）/相似题对比/溯源面板/批量通过/抽样核验；新增 `/exam-bank/quality` 质量与核验页（双口径卡片、待核验表单、按批次模型对比）与 `/exam-bank/stats` 真题分析页（官方口径、来源对比、试点单列）；资料库列表新增发布/取消发布与质量/分析入口；侧栏管理员导航新增「真题质量核验」「真题分析」
 - 测试：新增 `tests/test_exam_bank_stage3.py` 7 个用例（权限、核定/转正/幂等/发布可见性/取消发布、精确与近似查重与 force、批量通过与版权门槛、抽样与双口径统计、官方口径排除试点/mock/存量/归档/inferred、检索、考纲上传）；后端 **118 passed**；前端 `npm run typecheck && npm run build` 通过（产物 `index-nn4KxhVB.js`）
 - 同步文档：`API.md`（18 模块 / 177 端点，exam-bank 38 个）、`SECURITY.md`、`TESTING.md`、`ARCHITECTURE.md`、方案文档状态行；数据库结构无变化（沿用阶段一 41 张表 / 5 列）
-- 待办：阶段四 2–3 份真实试卷试点（先 `pilot` 不可见态，含视觉转写扫描答案卷，产出试点报告）→ 全量上线与线上验证
+- 待办：阶段四 2–3 份真实试卷试点（先 `pilot` 不可见态，含视觉转写扫描答案卷，产出试点报告）→ 全量上线与线上验证（已完成，见上方「阶段四试点 + 上线」）
 
 ---
 

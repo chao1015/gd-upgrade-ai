@@ -334,9 +334,12 @@ QUESTION_SYSTEM_PROMPT = """你是「广东专升本历年真题」结构化抽�
 ANSWER_SYSTEM_PROMPT = """你是参考答案抽取器。只抽取原文中明确出现的题号、答案与解析，严禁推测或补全。
 硬性规则：
 1. 输出必须是单个 JSON 对象：{"answers":[{"seq":"1","answer":"A","analysis":"...或null","page_no":1,"raw_text":"逐字原文片段"}]}，不要输出 JSON 之外的解释文字。
-2. seq 为题号原文；answer 必须逐字来自原文（选择题可为 "A" / "AB" / 原文形式）；
-3. page_no 使用下面标注的「原文页码」数字；raw_text 必须是包含该题答案的逐字原文片段；
-4. 原文没有答案或看不清的题不要输出，不得猜测答案。
+2. 本页出现的每一道题都要输出一条记录（选择题、填空题、计算题、解答题、证明题都要），不得只抽选择题，也不得因答案是公式/推导而省略该题。
+3. seq 为题号原文；page_no 使用下面标注的「原文页码」数字。
+4. answer 必须是原文中表示该题最终结论/结果的那一小段文字（选择题为 "A" / "AB" 等；其他题型从原文中逐字截取最终结果，保持原有符号与 LaTeX 写法，不要改写成等价形式，也不要自行推导）。
+5. raw_text 必须是包含该题题号、answer 字面内容及推导过程的逐字原文片段（必须能在原文中逐字找到，且其中包含 answer 本身）。
+6. analysis 填原文的解析/推导（忠实原文；较长时可只保留关键步骤，但不得改写结论）。
+7. 原文没有答案或看不清的题不要输出，不得猜测答案，也不要输出原文中不存在的题号。
 """
 
 
@@ -433,6 +436,36 @@ async def _call_ai(
     return data, res.model_id, res.model
 
 
+async def _parse_question_chunk(
+    db: Session,
+    chunk: list[dict[str, Any]],
+    *,
+    system: str,
+    model_id: str | None,
+) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], str | None]:
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "以下是试卷原文，请按规则逐题抽取：\n\n" + _render_pages(chunk)},
+    ]
+    data, used_model, _ = await _call_ai(
+        db, messages, model_id=model_id, purpose="exam_parse"
+    )
+    if "questions" not in data or not isinstance(data["questions"], list):
+        raise ParseFormatError("AI 返回缺少 questions 数组")
+    items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for idx, item in enumerate(data["questions"]):
+        if not isinstance(item, dict):
+            raise ParseFormatError(f"questions[{idx}] 不是对象")
+        try:
+            q = _AIQuestion.model_validate(item)
+        except ValidationError as exc:
+            raise ParseFormatError(
+                f"questions[{idx}] 字段校验失败：{exc.errors()[0].get('msg', '格式错误')}"
+            ) from exc
+        items.append((item, q.model_dump()))
+    return items, used_model
+
+
 async def _parse_questions(
     db: Session,
     paper_chunks: list[list[dict[str, Any]]],
@@ -440,31 +473,65 @@ async def _parse_questions(
     catalog: str,
     model_id: str | None,
 ) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], str | None]:
-    """返回 [(raw_question, validated_question)]；任何格式异常抛 ParseFormatError。"""
+    """返回 [(raw_question, validated_question)]；任何格式异常抛 ParseFormatError。
+
+    单块返回非法 JSON（常见于输出被 max_tokens 截断）时，把该块按页对半拆开重试；
+    只有单页仍失败才向上抛错，避免整卷因一处超长输出而作废。
+    """
     out: list[tuple[dict[str, Any], dict[str, Any]]] = []
     used_model: str | None = None
     system = QUESTION_SYSTEM_PROMPT.replace("{catalog}", catalog)
     for chunk in paper_chunks:
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": "以下是试卷原文，请按规则逐题抽取：\n\n" + _render_pages(chunk)},
-        ]
-        data, used_model, _ = await _call_ai(
-            db, messages, model_id=model_id, purpose="exam_parse"
-        )
-        if "questions" not in data or not isinstance(data["questions"], list):
-            raise ParseFormatError("AI 返回缺少 questions 数组")
-        for idx, item in enumerate(data["questions"]):
-            if not isinstance(item, dict):
-                raise ParseFormatError(f"questions[{idx}] 不是对象")
-            try:
-                q = _AIQuestion.model_validate(item)
-            except ValidationError as exc:
-                raise ParseFormatError(
-                    f"questions[{idx}] 字段校验失败：{exc.errors()[0].get('msg', '格式错误')}"
-                ) from exc
-            out.append((item, q.model_dump()))
+        try:
+            items, chunk_model = await _parse_question_chunk(
+                db, chunk, system=system, model_id=model_id
+            )
+        except ParseFormatError:
+            if len(chunk) <= 1:
+                raise
+            mid = len(chunk) // 2
+            left, lm_left = await _parse_questions(
+                db, [chunk[:mid]], catalog=catalog, model_id=model_id
+            )
+            right, lm_right = await _parse_questions(
+                db, [chunk[mid:]], catalog=catalog, model_id=model_id
+            )
+            out.extend(left)
+            out.extend(right)
+            used_model = lm_right or lm_left or used_model
+            continue
+        out.extend(items)
+        used_model = chunk_model or used_model
     return out, used_model
+
+
+async def _parse_answer_chunk(
+    db: Session,
+    chunk: list[dict[str, Any]],
+    *,
+    model_id: str | None,
+) -> list[tuple[dict[str, Any], _AIAnswerItem]]:
+    messages = [
+        {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
+        {"role": "user", "content": "以下是答案卷原文，请抽取每道题的答案：\n\n" + _render_pages(chunk)},
+    ]
+    data, _used_model, _ = await _call_ai(
+        db, messages, model_id=model_id, purpose="exam_answer"
+    )
+    if "answers" not in data or not isinstance(data["answers"], list):
+        raise ParseFormatError("AI 返回缺少 answers 数组")
+    items: list[tuple[dict[str, Any], _AIAnswerItem]] = []
+    for idx, item in enumerate(data["answers"]):
+        if not isinstance(item, dict):
+            raise ParseFormatError(f"answers[{idx}] 不是对象")
+        try:
+            a = _AIAnswerItem.model_validate(item)
+        except ValidationError as exc:
+            raise ParseFormatError(
+                f"answers[{idx}] 字段校验失败：{exc.errors()[0].get('msg', '格式错误')}"
+            ) from exc
+        items.append((item, a))
+    return items
 
 
 async def _parse_answers(
@@ -473,27 +540,17 @@ async def _parse_answers(
     *,
     model_id: str | None,
 ) -> list[tuple[dict[str, Any], _AIAnswerItem]]:
+    """抽取答案卷；非法 JSON（如输出截断）时按页对半拆分重试，单页仍失败才抛错。"""
     out: list[tuple[dict[str, Any], _AIAnswerItem]] = []
     for chunk in answer_chunks:
-        messages = [
-            {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
-            {"role": "user", "content": "以下是答案卷原文，请抽取每道题的答案：\n\n" + _render_pages(chunk)},
-        ]
-        data, used_model, _ = await _call_ai(
-            db, messages, model_id=model_id, purpose="exam_answer"
-        )
-        if "answers" not in data or not isinstance(data["answers"], list):
-            raise ParseFormatError("AI 返回缺少 answers 数组")
-        for idx, item in enumerate(data["answers"]):
-            if not isinstance(item, dict):
-                raise ParseFormatError(f"answers[{idx}] 不是对象")
-            try:
-                a = _AIAnswerItem.model_validate(item)
-            except ValidationError as exc:
-                raise ParseFormatError(
-                    f"answers[{idx}] 字段校验失败：{exc.errors()[0].get('msg', '格式错误')}"
-                ) from exc
-            out.append((item, a))
+        try:
+            out.extend(await _parse_answer_chunk(db, chunk, model_id=model_id))
+        except ParseFormatError:
+            if len(chunk) <= 1:
+                raise
+            mid = len(chunk) // 2
+            out.extend(await _parse_answers(db, [chunk[:mid]], model_id=model_id))
+            out.extend(await _parse_answers(db, [chunk[mid:]], model_id=model_id))
     return out
 
 
@@ -958,9 +1015,13 @@ async def run_parse_batch(batch_id: int) -> None:
             raise ExtractionError("题目卷没有可解析的文本页（请检查是否上传了题目卷或需配置视觉模型）")
         catalog, valid_node_ids = _knowledge_catalog(db, paper.subject_id)
         chunk_chars = max(1000, int(settings.exam_parse_chunk_chars))
+        answer_chunk_chars = max(
+            1000, min(chunk_chars, int(settings.exam_answer_chunk_chars or chunk_chars))
+        )
         paper_chunks = _chunk_items(text_paper_items, chunk_chars)
         answer_chunks = _chunk_items(
-            [it for it in answer_items if (it["page"].text_content or "").strip()], chunk_chars
+            [it for it in answer_items if (it["page"].text_content or "").strip()],
+            answer_chunk_chars,
         )
         if answer_items and not answer_chunks:
             raise ExtractionError("答案卷未提取到可用文字（若为扫描件请配置视觉模型后重试）")
