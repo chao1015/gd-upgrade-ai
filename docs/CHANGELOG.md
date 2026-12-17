@@ -5,7 +5,7 @@
 
 ---
 
-## 未发布 — 本机账号免密切换（2026-12-17）
+## 本机账号免密切换（2026-12-17，已上线）
 
 - 新增「切换账号」：同一设备上登录过的账号可互相切换，无需重新输入密码。入口有两处：① 侧栏底部账号菜单新增「切换账号」，弹窗列出本机登录过的账号（当前账号有标记），点「切换」即可换号；② 退出登录后登录页顶部会显示「本机登录过的账号」，点击直接进入，右侧 × 可从本机移除该账号
 - 后端：`services/accounts.py` 新增本机账号列表 `zb_accounts` Cookie（最多 5 个账号票据，`SECRET_KEY` HMAC-SHA256 签名，`HttpOnly`/`SameSite=Lax`/`Secure`，前端 JS 读不到票据）；新增接口 `POST /api/auth/switch`（凭列表内仍有效的票据换发 `zb_session`）、`POST /api/auth/forget`（从本机列表移除账号，移除当前账号时同时登出）；`/auth/status` 返回 `accounts` 列表；登录/注册/改密自动把新票据记入列表；**退出登录只清当前会话、保留本机账号列表**；票据仍混入密码哈希，改密 / 被管理员重置 / 停用后旧票自动失效并从列表剔除；两个新接口加入 `PUBLIC_PATHS`（只操作签名 Cookie，不返回业务数据；伪造 Cookie 401）
@@ -13,16 +13,18 @@
 - 安全提示：共用设备上「退出登录」后本机仍记住该账号（为免密切换），不再使用时请在登录页点 × 移除
 - 测试：`test_tenancy.py` 新增 `test_account_switch_ring_flow`（Cookie HttpOnly、免密切换、公开白名单切换、退出保留列表、伪造/篡改 Cookie 401、被重置密码账号自动剔除、移除账号与登出）；后端 **93 passed**；前端 `npm run typecheck` 与 `npm run build` 通过
 - 同步文档：`API.md`（139 个端点 / 16 个模块）、`SECURITY.md`、`TESTING.md`、`README.md`、`ARCHITECTURE.md`
+- 已部署上线（2026-12-17 17:33，与复习资料功能同批发布）：上线前备份代码 `/opt/zb2027/backups/pre-materials-switch-20261217-173208/`、数据库 `backups/db-20261217-173206.db.gz`（600）；重建镜像并健康检查通过（容器 healthy）；线上验证已注册 `/api/auth/switch`、`/api/auth/forget`、`/api/materials`，新前端 `index-cepJOyba.js` 200（含「切换账号」「复习资料」），未登录访问 `/api/materials` 401、匿名 `/api/auth/switch` 401，启动自动创建 `study_materials` 表，数据量不变（users=3、questions=2333、vocab_words=3003）
 
 ---
 
-## 未发布 — 复习资料（网盘链接）（2026-12-17）
+## 复习资料（网盘链接）（2026-12-17，已上线）
 
 - 新增「复习资料」功能：管理员在左侧导航「复习资料」页放入夸克 / 百度 / 阿里云盘等网盘链接（标题、链接、分类、说明、排序、是否上架），所有登录用户可浏览并点击「打开资料」在新标签页直接跳转
 - 后端：新增共享表 `study_materials`（`SharedMixin`，管理员创建记录 `owner_id=NULL` 全局共享，第 33 张表）与 `/api/materials` 模块 4 个接口：`GET /api/materials`（普通账号仅上架资料；管理员可 `include_inactive=true` 看下架项）、`POST` / `PATCH` / `DELETE`（仅管理员，`require_admin()` + `require_shared_owner()`）；`url` 仅允许 `http://`/`https://`，`provider` 未填时按域名自动识别（夸克/百度/阿里云盘/天翼云盘/123云盘/蓝奏云/其他网盘）；响应白名单不含归属字段
 - 前端：新增 `/materials` 页面（搜索 + 网盘类型筛选 + 卡片列表 + 管理员新增/编辑/删除弹窗），导航新增「复习资料」，路由注册 `/materials`
 - 测试：`test_tenancy.py` 新增 `test_materials_admin_write_users_read_only`（普通账号写 403、未登录 401、非法协议 422、自动识别网盘、下架可见性、管理员增删改）；后端 **92 passed**；前端 `npm run typecheck` 与 `npm run build` 通过
 - 同步文档：`API.md`（137 个端点 / 16 个模块）、`DATABASE.md`（33 张表）、`SECURITY.md`、`TESTING.md`、`README.md`、`ARCHITECTURE.md`
+- 已部署上线（2026-12-17 17:33，与账号切换功能同批发布）：同见上条部署记录；`study_materials` 表已创建且为空表
 
 ---
 
