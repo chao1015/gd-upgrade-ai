@@ -12,6 +12,7 @@
 - 设置页对管理员展示「用户管理」卡片（列表 + 行内重置密码）
 - 测试：`test_tenancy.py` 新增 `test_user_list_and_reset_password_admin_only`（越权、字段白名单、重置后旧会话失效）；后端 **91 passed**
 - 同步文档：`API.md`、`SECURITY.md`
+- 已部署上线（2026-12-17 16:50）：上线前备份代码 `/opt/zb2027/backups/pre-usermgmt-20261217-165016/`、数据库 `backups/db-20261217-165016.db.gz`（600）；重建镜像并健康检查通过；线上验证容器已注册 `/api/auth/users` 与 `/api/auth/users/{user_id}/reset-password`、未登录访问 401、页面资源 `index-Comft2Yn.js` 200，数据量不变（users=3、questions=2333、vocab_words=3003）
 
 ---
 
