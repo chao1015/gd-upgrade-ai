@@ -13,7 +13,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -52,6 +52,9 @@ class _ProviderError(RuntimeError):
 
 
 SUPPORTED_PROVIDERS = {"openai_compatible", "anthropic"}
+# 思考快慢档位：off=关闭思考（最快）/ fast=快速（低强度）/ standard=标准 / deep=深度。
+# 具体映射见 _apply_thinking_payload；不支持的厂商忽略这些参数。
+THINKING_LEVELS = ("off", "fast", "standard", "deep")
 
 
 # --------------------------------------------------------------------------- 模型清单
@@ -70,6 +73,8 @@ class ModelSpec:
     price_out: float = 0.0
     max_output_tokens: int = 1800
     source: str = "env"
+    # 思考快慢档位（off/fast/standard/deep），由 complete() 按全局设置或模型覆盖写入
+    thinking_level: str = "standard"
 
     @property
     def configured(self) -> bool:
@@ -273,6 +278,8 @@ def _env_runtime() -> dict[str, Any]:
         "vision_model": (settings.ai_vision_model or "").strip(),
         "daily_token_limit": int(settings.ai_daily_token_limit or 0),
         "daily_cost_limit": float(settings.ai_daily_cost_limit or 0),
+        "thinking_level": "standard",
+        "model_thinking_levels": {},
     }
 
 
@@ -317,6 +324,14 @@ def effective_config(db=None) -> dict[str, Any]:
             cfg["daily_cost_limit"] = float(over["daily_cost_limit"])
         except (TypeError, ValueError):
             pass
+    if over.get("thinking_level") in THINKING_LEVELS:
+        cfg["thinking_level"] = str(over["thinking_level"])
+    if isinstance(over.get("model_thinking_levels"), dict):
+        cfg["model_thinking_levels"] = {
+            str(k): str(v)
+            for k, v in over["model_thinking_levels"].items()
+            if str(v) in THINKING_LEVELS
+        }
     return cfg
 
 
@@ -382,6 +397,8 @@ def public_models(db=None) -> dict[str, Any]:
             "daily_token_limit": cfg["daily_token_limit"],
             "daily_cost_limit": cfg["daily_cost_limit"],
         },
+        "thinking_level": cfg.get("thinking_level") or "standard",
+        "model_thinking_levels": cfg.get("model_thinking_levels") or {},
         "usage": usage,
         "runtime_overrides": _public_overrides(db),
     }
@@ -398,6 +415,12 @@ def _public_overrides(db) -> dict[str, Any]:
         "vision_model": over.get("vision_model") or None,
         "daily_token_limit": over.get("daily_token_limit"),
         "daily_cost_limit": over.get("daily_cost_limit"),
+        "thinking_level": over.get("thinking_level") if over.get("thinking_level") in THINKING_LEVELS else None,
+        "model_thinking_levels": (
+            over.get("model_thinking_levels")
+            if isinstance(over.get("model_thinking_levels"), dict)
+            else None
+        ),
     }
 
 
@@ -531,10 +554,18 @@ def set_runtime_overrides(db, patch: dict[str, Any]) -> dict[str, Any]:
     """写入 AppConfig.ai 覆盖项；值为 None 表示恢复跟随环境变量。"""
     row = db.get(AppConfig, "ai")
     cur = dict(row.value) if row and isinstance(row.value, dict) else {}
-    for key in ("default_model", "vision_model", "fallback_models", "daily_token_limit", "daily_cost_limit"):
+    for key in (
+        "default_model",
+        "vision_model",
+        "fallback_models",
+        "daily_token_limit",
+        "daily_cost_limit",
+        "thinking_level",
+        "model_thinking_levels",
+    ):
         if key in patch:
             val = patch[key]
-            if val is None or val == "" or val == []:
+            if val is None or val == "" or val == [] or val == {}:
                 cur.pop(key, None)
             else:
                 cur[key] = val
@@ -695,6 +726,45 @@ def _to_anthropic_messages(messages: list[dict[str, Any]]) -> tuple[str, list[di
     return "\n\n".join(system_parts), conv
 
 
+def _apply_thinking_payload(payload: dict[str, Any], spec: ModelSpec) -> None:
+    """把「思考快慢」档位翻译成各家支持的上游参数（不认识的服务商不发送）。
+
+    - 智谱 GLM-5.3 / 5.4 系列强制思考，只能用 `reasoning_effort` 调档（仅 low/high/max）；
+      其余 GLM 用 `thinking.type` 切换（off/fast 关闭、deep 开启）。
+    - DeepSeek 用 `thinking.type`：off/fast 关闭思考，deep 显式开启，standard 走默认。
+    - 其他 OpenAI 兼容服务商保持原样，避免不支持的字段导致 400。
+    """
+    level = spec.thinking_level if spec.thinking_level in THINKING_LEVELS else "standard"
+    url = (spec.base_url or "").lower()
+    model = (spec.model or "").lower()
+    zhipu = "bigmodel.cn" in url or model.startswith("glm")
+    deepseek = "deepseek.com" in url or model.startswith("deepseek")
+    if zhipu:
+        if model.startswith(("glm-5.3", "glm-5.4")):
+            payload["reasoning_effort"] = {
+                "off": "low",
+                "fast": "low",
+                "standard": "high",
+                "deep": "max",
+            }[level]
+        elif level in ("off", "fast"):
+            payload["thinking"] = {"type": "disabled"}
+        elif level == "deep":
+            payload["thinking"] = {"type": "enabled"}
+    elif deepseek:
+        if level in ("off", "fast"):
+            payload["thinking"] = {"type": "disabled"}
+        elif level == "deep":
+            payload["thinking"] = {"type": "enabled"}
+
+
+def _thinking_level_for(spec: ModelSpec, cfg: dict[str, Any]) -> str:
+    """模型级覆盖优先，其次全局档位，缺省 standard。"""
+    per_model = cfg.get("model_thinking_levels") or {}
+    level = str(per_model.get(spec.id) or cfg.get("thinking_level") or "standard")
+    return level if level in THINKING_LEVELS else "standard"
+
+
 async def _call_openai_compatible(
     spec: ModelSpec, messages: list[dict[str, Any]], *, temperature: float, timeout: float, max_tokens: int
 ) -> dict[str, Any]:
@@ -707,6 +777,7 @@ async def _call_openai_compatible(
     }
     if max_tokens:
         payload["max_tokens"] = max_tokens
+    _apply_thinking_payload(payload, spec)
     headers = {"Content-Type": "application/json"}
     if spec.api_key:
         headers["Authorization"] = f"Bearer {spec.api_key}"
@@ -719,7 +790,14 @@ async def _call_openai_compatible(
         raise _ProviderError(_scrub(f"HTTP {resp.status_code}：{resp.text[:300]}", spec.api_key))
     try:
         data = resp.json()
-        content = _content_to_plain(data["choices"][0]["message"]["content"]).strip()
+        message = data["choices"][0]["message"]
+        if not isinstance(message, dict):
+            raise TypeError("message 不是对象")
+        content = _content_to_plain(message.get("content")).strip()
+        if not content:
+            # 兼容只返回思考内容的模型（如 GLM-5.3 强制思考、部分推理模型）：
+            # 最终 content 为空时回退到 reasoning_content，避免误判「返回内容为空」。
+            content = _content_to_plain(message.get("reasoning_content")).strip()
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise _ProviderError("返回格式无法解析") from exc
     if not content:
@@ -882,13 +960,15 @@ async def complete(
     last_error = ""
 
     for index, spec in enumerate(chain):
+        level = _thinking_level_for(spec, cfg)
+        call_spec = replace(spec, thinking_level=level) if level != spec.thinking_level else spec
         mt = max_tokens or spec.max_output_tokens or settings.ai_max_output_tokens
         started = time.perf_counter()
         try:
             if spec.provider == "anthropic":
                 out = await _call_anthropic(spec, messages, temperature=t, timeout=to, max_tokens=mt)
             else:
-                out = await _call_openai_compatible(spec, messages, temperature=t, timeout=to, max_tokens=mt)
+                out = await _call_openai_compatible(call_spec, messages, temperature=t, timeout=to, max_tokens=mt)
         except _ProviderError as exc:
             latency = int((time.perf_counter() - started) * 1000)
             err = _scrub_all(_scrub(str(exc), spec.api_key))[:400]

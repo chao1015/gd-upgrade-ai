@@ -57,7 +57,7 @@ PRESETS: list[dict[str, Any]] = [
         "id": "zhipu",
         "label": "智谱 GLM",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
-        "model": "glm-4-flash",
+        "model": "glm-5.3-flashx",
         "provider": "openai_compatible",
     },
     {

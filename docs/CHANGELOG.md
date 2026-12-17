@@ -5,7 +5,18 @@
 
 ---
 
-## 英语阅读训练 · 阶段 2 B+ 目标词高亮分层（2026-12-18，本地完成，未部署）
+## AI 思考快慢可选 + reasoning_content 兼容 + 智谱切快速档（2026-12-18，已上线）
+
+- 背景：智谱 GLM-5.3-Flash 强制思考且默认 `reasoning_effort=max`，实测约 55–65 tokens/s，且约 70% 调用返回空 `content`（内容实际在 `reasoning_content`）；DeepSeek-Flash 约 200–260 tokens/s。两端网络握手均约 0.1 秒，瓶颈在模型档位与空内容兜底
+- 兼容 `reasoning_content`：`_call_openai_compatible` 在 `message.content` 为空时回退读取 `message.reasoning_content`，仍为空才报「AI 返回内容为空」
+- 思考快慢档位（`off/fast/standard/deep`）：新增 `ModelSpec.thinking_level`、`_apply_thinking_payload`、`_thinking_level_for`。智谱 GLM-5.3/5.4 强制思考，映射 `reasoning_effort` 为 low/high/max；其余 GLM 与 DeepSeek 用 `thinking.type` 开关；其他厂商不发送未知字段
+- 设置页与接口：`PUT /ai/settings` 新增 `thinking_level`（全局默认）与 `model_thinking_levels`（按模型覆盖），存 `app_config.ai`（不新增表/列）；`GET /ai/models` 返回两字段与 `runtime_overrides`；非管理员 403，非法档位 / 不在清单中的模型返回 400；设置页模型表新增「思考快慢」下拉（跟随全局/关闭/快速/标准/深度）+ 全局下拉
+- 预设与线上配置：`ai_custom.py` 智谱预设模型改为 `glm-5.3-flashx`；线上两个智谱自定义模型（`user-glm`、`user-glm-2`）模型名改为 `glm-5.3-flashx`，全局思考快慢设 `fast`（密钥不动）
+- 测试：后端新增 5 用例共 **139 passed**；前端 `typecheck + build` 通过（产物 `index-C89yajWx.js` / `index-BSl5n9eP.css`）
+
+---
+
+## 英语阅读训练 · 阶段 2 B+ 目标词高亮分层（2026-12-18，已部署上线，01–03 试点发布）
 
 - 按用户确认的 B+ 方案：正文只对「本篇目标词」加淡色高亮，其他考纲词无静态样式、悬停浅底、仍可点击查词；新增第 4 张表 `reading_article_targets`（`id/article_id/word_id/word/surface_norm/pos/meaning/created_at`，`UNIQUE(article_id, surface_norm)`），只新增不改现有表
 - 目标词命中：`reading_match.py` 新增 `normalize_target_word / inflection_bases / is_inflection_of / apply_target_matches`；`match_occurrences(..., targets=)` 返回目标词命中统计与 `target_inflection_count`。保守屈折规则只收不规则/复数/`-ing/-ed`/最高级 `-est`（found→find、left→leave、lay→lie、toughest→tough、missing→miss、saying→say、used→use）；明确排除 `-er/-ly` 派生（teacher/owner/poster 不再误绑）与 `feed→fee` 伪还原、`hers/ours/yours/theirs` 物主代词（加入非复数 -s 词表）。仅唯一目标词候选才覆盖并留 `match_method=target_inflection`，多目标歧义/已拒绝/词库未收录不覆盖；第 33 篇 `left/lay` 同时是目标词时保留 surface 命中，`leave/lie` 按屈折覆盖计命中
@@ -15,7 +26,7 @@
 - 只读全册报告（隔离库副本，词书 3003 词）：60 篇 0 错误 0 重复；目标词命中 **3003/3003**，每篇 50/50 或 51/51；屈折变形覆盖 9 次出现/去重 7 个词形（found、left×2、lay×2、missing、saying、toughest、used）；目标词出现 3541 次占词元 17.2%（篇区间 14.6%–31.1%），全部考纲词确认出现 19372 次（93.9%，仅可点击查词）；待审 113、未匹配 1150
 - 隔离库验证（生产快照副本）：41 表→45 表仅新增 4 张 `reading_*`，现有表 DDL/数据 0 变化；全册 60 篇导入后 `reading_article_targets=3003`、每篇目标词命中满额、`vocab_words=3003/vocab_progress=2/vocab_mistakes=0/users=3` 不变、`integrity_check=ok`；接口核对第 21/33/51 篇与审核确认流程通过；测试手动验证 `found/left/lay/missing/saying/toughest/used` 9 条待确认可逐条确认
 - 测试与构建：后端新增 5 用例共 **134 passed**；前端 `typecheck + build` 通过（`index-DzPcRMke.js` / `index-BWf38Tcy.css`）
-- 报告：`docs/18-英语阅读训练-阶段2B+目标词高亮分层与匹配报告.md`；**未部署、未推 GitHub、生产库未建表未导入**
+- 报告：`docs/18-英语阅读训练-阶段2B+目标词高亮分层与匹配报告.md`；已按方案 A 备份生产库并上线（4 张新表、旧表 DDL 不变、01–03 已发布试点待核对，剩余 57 篇待导入）
 
 ---
 

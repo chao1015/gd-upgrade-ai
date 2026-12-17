@@ -10,6 +10,7 @@ import type {
   AiSolveResponse,
   AiThread,
   AiThreadListResponse,
+  AiThinkingLevel,
   AiUsageResponse,
 } from './types'
 
@@ -31,6 +32,8 @@ export interface AiSettingsPatch {
   vision_model?: string | null
   daily_token_limit?: number | null
   daily_cost_limit?: number | null
+  thinking_level?: AiThinkingLevel | null
+  model_thinking_levels?: Record<string, AiThinkingLevel> | null
 }
 
 export interface AiCustomModelInput {

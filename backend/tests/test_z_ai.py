@@ -18,17 +18,19 @@ from app.services import ocr_local
 
 
 def make_spec(mid: str, *, vision: bool = False, price_in: float = 0.0, price_out: float = 0.0,
-              provider: str = "openai_compatible"):
+              provider: str = "openai_compatible", base_url: str = "https://fake.example/v1",
+              model: str | None = None, thinking_level: str = "standard"):
     return ai_service.ModelSpec(
         id=mid,
         label=mid,
         provider=provider,
-        base_url="https://fake.example/v1",
-        model=mid,
+        base_url=base_url,
+        model=model or mid,
         api_key=f"sk-unit-secret-{mid}",
         vision=vision,
         price_in=price_in,
         price_out=price_out,
+        thinking_level=thinking_level,
     )
 
 
@@ -670,3 +672,163 @@ def test_estimate_tokens_basic():
     assert ai_service.estimate_tokens("") == 0
     assert ai_service.estimate_tokens("abcd") >= 1
     assert ai_service.estimate_tokens("这是一段中文") >= 5
+
+
+# --------------------------------------------------------------------------- 思考快慢 / reasoning_content
+
+
+def test_thinking_payload_mapping():
+    def payload(model: str, base_url: str, level: str) -> dict:
+        p: dict = {}
+        spec = make_spec("m", model=model, base_url=base_url, thinking_level=level)
+        ai_service._apply_thinking_payload(p, spec)
+        return p
+
+    zp = "https://open.bigmodel.cn/api/paas/v4"
+    # GLM-5.3/5.4 强制思考：只能调 reasoning_effort（low/high/max）
+    assert payload("glm-5.3-flashx", zp, "off") == {"reasoning_effort": "low"}
+    assert payload("glm-5.3-flashx", zp, "fast") == {"reasoning_effort": "low"}
+    assert payload("glm-5.3-flashx", zp, "standard") == {"reasoning_effort": "high"}
+    assert payload("glm-5.3-flashx", zp, "deep") == {"reasoning_effort": "max"}
+    # 其他 GLM 可关闭/开启思考
+    assert payload("glm-4.7-flash", zp, "off") == {"thinking": {"type": "disabled"}}
+    assert payload("glm-4.7-flash", zp, "fast") == {"thinking": {"type": "disabled"}}
+    assert payload("glm-4.7-flash", zp, "standard") == {}
+    assert payload("glm-4.7-flash", zp, "deep") == {"thinking": {"type": "enabled"}}
+    # DeepSeek
+    ds = "https://api.deepseek.com/v1"
+    assert payload("deepseek-flash", ds, "off") == {"thinking": {"type": "disabled"}}
+    assert payload("deepseek-flash", ds, "fast") == {"thinking": {"type": "disabled"}}
+    assert payload("deepseek-flash", ds, "standard") == {}
+    assert payload("deepseek-flash", ds, "deep") == {"thinking": {"type": "enabled"}}
+    # 未知服务商不发送思考参数
+    assert payload("other-model", "https://other.example/v1", "deep") == {}
+
+
+def test_openai_adapter_falls_back_to_reasoning_content(monkeypatch):
+    class FakeResp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "model": "glm-5.3-flashx",
+                "choices": [{"message": {"content": "", "reasoning_content": "推理得到的结果"}}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 5},
+            }
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResp()
+
+    import types
+
+    import httpx as real_httpx
+
+    monkeypatch.setattr(
+        ai_service,
+        "httpx",
+        types.SimpleNamespace(AsyncClient=FakeClient, HTTPError=real_httpx.HTTPError),
+    )
+    spec = make_spec(
+        "glm", model="glm-5.3-flashx", base_url="https://open.bigmodel.cn/api/paas/v4", thinking_level="fast"
+    )
+    out = asyncio.run(
+        ai_service._call_openai_compatible(
+            spec, [{"role": "user", "content": "hi"}], temperature=0.2, timeout=30, max_tokens=512
+        )
+    )
+    assert out["content"] == "推理得到的结果"
+    assert out["tokens_in"] == 9 and out["tokens_out"] == 5
+
+
+def test_openai_adapter_empty_content_still_errors(monkeypatch):
+    class FakeResp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"choices": [{"message": {"content": "  ", "reasoning_content": ""}}]}
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResp()
+
+    import types
+
+    import httpx as real_httpx
+
+    monkeypatch.setattr(
+        ai_service,
+        "httpx",
+        types.SimpleNamespace(AsyncClient=FakeClient, HTTPError=real_httpx.HTTPError),
+    )
+    spec = make_spec("m1")
+    with pytest.raises(ai_service._ProviderError, match="AI 返回内容为空"):
+        asyncio.run(
+            ai_service._call_openai_compatible(
+                spec, [{"role": "user", "content": "hi"}], temperature=0.2, timeout=30, max_tokens=512
+            )
+        )
+
+
+def test_complete_applies_model_thinking_level(client, monkeypatch):
+    m1, m2 = make_spec("m1"), make_spec("m2")
+    patch_models(monkeypatch, [m1, m2], default="m1")
+    base_cfg = ai_service.effective_config
+
+    def cfg(db=None):
+        c = dict(base_cfg(db))
+        c.update({"thinking_level": "fast", "model_thinking_levels": {"m1": "deep"}})
+        return c
+
+    monkeypatch.setattr(ai_service, "effective_config", cfg)
+    calls = patch_provider(monkeypatch, lambda spec, messages: "ok")
+    res = asyncio.run(ai_service.complete([{"role": "user", "content": "hi"}], purpose="chat"))
+    assert res.content == "ok"
+    # 模型级覆盖优先于全局
+    assert calls[0]["spec"].id == "m1" and calls[0]["spec"].thinking_level == "deep"
+    calls.clear()
+    res2 = asyncio.run(ai_service.complete([{"role": "user", "content": "hi"}], model_id="m2", purpose="chat"))
+    assert res2.content == "ok"
+    assert calls[0]["spec"].id == "m2" and calls[0]["spec"].thinking_level == "fast"
+
+
+def test_settings_thinking_levels(client):
+    models = client.get("/api/ai/models").json()["models"]
+    mid = models[0]["id"]
+    r = client.put("/api/ai/settings", json={"thinking_level": "fast"})
+    assert r.status_code == 200, r.text
+    assert r.json()["thinking_level"] == "fast"
+    r = client.put("/api/ai/settings", json={"model_thinking_levels": {mid: "deep"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["model_thinking_levels"] == {mid: "deep"}
+    # 非法档位 / 不在清单里的模型
+    assert client.put("/api/ai/settings", json={"thinking_level": "turbo"}).status_code == 400
+    assert client.put("/api/ai/settings", json={"model_thinking_levels": {"nope": "fast"}}).status_code == 400
+    assert client.put("/api/ai/settings", json={"model_thinking_levels": {mid: "turbo"}}).status_code == 400
+    # 恢复默认
+    r = client.put("/api/ai/settings", json={"thinking_level": None, "model_thinking_levels": None})
+    assert r.status_code == 200
+    assert r.json()["runtime_overrides"]["thinking_level"] is None
+    assert r.json()["runtime_overrides"]["model_thinking_levels"] is None
+    assert r.json()["thinking_level"] == "standard"
+    assert r.json()["model_thinking_levels"] == {}

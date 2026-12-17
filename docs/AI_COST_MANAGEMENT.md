@@ -117,6 +117,7 @@
 | 每日费用上限 `daily_cost_limit` | 同上（元）；当前线上未设置（0） |
 | 额度检查 | `complete()` 中 `_check_quota(db, cfg)`：在每次调用前读取当日用量，若 `tokens >= token_limit` 或 `cost >= cost_limit` 则抛 `AIQuotaExceeded`（接口返回 429，提示明天再来或调高额度） |
 | 单次输出上限 | `AI_MAX_OUTPUT_TOKENS`（默认 1800）或模型自身的 `max_output_tokens` |
+| 思考快慢与推理成本 | `thinking_level`（off/fast/standard/deep）与 `model_thinking_levels`（按模型覆盖），存 `app_config.ai`；模型级覆盖优先，仅对智谱 GLM / DeepSeek 写入 `reasoning_effort` 或 `thinking.type` 参数，快速档可显著降低延迟与思考 token 消耗 |
 | 追问上下文预算 | `AI_CONTEXT_CHARS`（默认 12000 字符），防止历史消息无限增长 |
 | 多模型与降级 | 主模型失败按 `fallback_models` 顺序重试，可在设置里指定低成本模型为默认 |
 

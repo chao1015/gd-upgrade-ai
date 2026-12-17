@@ -801,6 +801,8 @@ export interface AiUsageToday {
   errors: number
 }
 
+export type AiThinkingLevel = 'off' | 'fast' | 'standard' | 'deep'
+
 export interface AiModelsResponse {
   configured: boolean
   vision_available: boolean
@@ -809,6 +811,8 @@ export interface AiModelsResponse {
   vision_model: string | null
   models: AiModelInfo[]
   limits: { daily_token_limit: number; daily_cost_limit: number }
+  thinking_level: AiThinkingLevel
+  model_thinking_levels: Record<string, AiThinkingLevel>
   usage: AiUsageToday
   runtime_overrides: {
     default_model: string | null
@@ -816,6 +820,8 @@ export interface AiModelsResponse {
     vision_model: string | null
     daily_token_limit: number | null
     daily_cost_limit: number | null
+    thinking_level: AiThinkingLevel | null
+    model_thinking_levels: Record<string, AiThinkingLevel> | null
   }
 }
 

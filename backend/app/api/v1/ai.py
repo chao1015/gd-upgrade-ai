@@ -361,6 +361,26 @@ def update_settings(payload: AISettingsIn, db: Session = Depends(get_db)) -> dic
         patch["daily_token_limit"] = data["daily_token_limit"]
     if "daily_cost_limit" in data:
         patch["daily_cost_limit"] = data["daily_cost_limit"]
+    if "thinking_level" in data:
+        v = str(data["thinking_level"] or "").strip()
+        if v and v not in ai_service.THINKING_LEVELS:
+            raise HTTPException(400, "思考快慢档位不合法（可选 off / fast / standard / deep）")
+        patch["thinking_level"] = v or None
+    if "model_thinking_levels" in data:
+        raw = data["model_thinking_levels"] or {}
+        if not isinstance(raw, dict):
+            raise HTTPException(400, "model_thinking_levels 必须是 {模型id: 档位} 对象")
+        clean: dict[str, str] = {}
+        for mid, lv in raw.items():
+            if mid not in by_id:
+                raise HTTPException(400, f"模型 {mid} 不在模型清单中")
+            val = str(lv or "").strip()
+            if not val:
+                continue
+            if val not in ai_service.THINKING_LEVELS:
+                raise HTTPException(400, f"模型 {mid} 的思考快慢档位不合法（可选 off / fast / standard / deep）")
+            clean[mid] = val
+        patch["model_thinking_levels"] = clean or None
     if not patch:
         return ai_service.public_models(db)
     ai_service.set_runtime_overrides(db, patch)

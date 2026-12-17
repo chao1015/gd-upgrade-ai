@@ -6,6 +6,7 @@ import type {
   AiCustomModelPreset,
   AiCustomModelsResponse,
   AiModelsResponse,
+  AiThinkingLevel,
   AiUsageResponse,
   AppConfig,
   BackupItem,
@@ -23,6 +24,13 @@ const PURPOSE_LABEL: Record<string, string> = {
   chat: '其他对话',
   vocab: '单词助手',
 }
+
+const THINKING_OPTIONS: { value: AiThinkingLevel; label: string }[] = [
+  { value: 'off', label: '关闭思考（最快）' },
+  { value: 'fast', label: '快速' },
+  { value: 'standard', label: '标准' },
+  { value: 'deep', label: '深度（最慢）' },
+]
 
 interface Health {
   status: string
@@ -625,6 +633,8 @@ function AiSettingsBody({
     fallback_models: [] as string[],
     daily_token_limit: '0',
     daily_cost_limit: '0',
+    thinking_level: 'standard' as AiThinkingLevel,
+    model_thinking_levels: {} as Record<string, AiThinkingLevel>,
   })
 
   const apply = (r: AiModelsResponse) => {
@@ -635,6 +645,8 @@ function AiSettingsBody({
       fallback_models: r.fallback_models || [],
       daily_token_limit: String(r.limits.daily_token_limit ?? 0),
       daily_cost_limit: String(r.limits.daily_cost_limit ?? 0),
+      thinking_level: r.thinking_level || 'standard',
+      model_thinking_levels: r.model_thinking_levels || {},
     })
   }
 
@@ -666,6 +678,8 @@ function AiSettingsBody({
             fallback_models: null,
             daily_token_limit: null,
             daily_cost_limit: null,
+            thinking_level: null,
+            model_thinking_levels: null,
           })
         : await aiApi.updateSettings({
             default_model: draft.default_model || null,
@@ -673,6 +687,8 @@ function AiSettingsBody({
             fallback_models: draft.fallback_models,
             daily_token_limit: Math.max(0, Math.round(Number(draft.daily_token_limit) || 0)),
             daily_cost_limit: Math.max(0, Number(draft.daily_cost_limit) || 0),
+            thinking_level: draft.thinking_level,
+            model_thinking_levels: draft.model_thinking_levels,
           })
       apply(r)
       setMsg(reset ? '已恢复为 .env 中的默认配置' : '已保存，立即生效')
@@ -712,7 +728,9 @@ function AiSettingsBody({
     (over.fallback_models && over.fallback_models.length > 0) ||
     !!over.vision_model ||
     over.daily_token_limit !== null ||
-    over.daily_cost_limit !== null
+    over.daily_cost_limit !== null ||
+    !!over.thinking_level ||
+    (!!over.model_thinking_levels && Object.keys(over.model_thinking_levels).length > 0)
   const visionChoices = info.models.filter((m) => m.vision && m.configured)
 
   return (
@@ -748,6 +766,7 @@ DASHSCOPE_API_KEY=sk-xxxx`}</pre>
                 <th className="th w-[54px]">视觉</th>
                 <th className="th w-[78px]">密钥</th>
                 <th className="th w-[110px]">元 / 千 tokens</th>
+                <th className="th w-[128px]">思考快慢</th>
               </tr>
             </thead>
             <tbody>
@@ -776,12 +795,55 @@ DASHSCOPE_API_KEY=sk-xxxx`}</pre>
                   <td className="td text-sub">
                     {m.price_in} / {m.price_out}
                   </td>
+                  <td className="td">
+                    <select
+                      className="input text-[11px]"
+                      value={draft.model_thinking_levels[m.id] || ''}
+                      onChange={(e) => {
+                        const v = e.target.value as AiThinkingLevel | ''
+                        const next = { ...draft.model_thinking_levels }
+                        if (v) next[m.id] = v
+                        else delete next[m.id]
+                        setDraft({ ...draft, model_thinking_levels: next })
+                      }}
+                    >
+                      <option value="">跟随全局</option>
+                      {THINKING_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className="label">思考快慢（全局默认，上面每个模型可单独覆盖）</label>
+          <select
+            className="input"
+            value={draft.thinking_level}
+            onChange={(e) => setDraft({ ...draft, thinking_level: e.target.value as AiThinkingLevel })}
+          >
+            {THINKING_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-end pb-1">
+          <p className="text-[11px] leading-relaxed text-sub">
+            对智谱 GLM / DeepSeek 生效，其他厂商自动忽略。档位越靠前响应越快、深度略降；
+            智谱 GLM-5.3 系列强制思考，按「关闭/快速→low、标准→high、深度→max」映射。
+          </p>
+        </div>
+      </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>

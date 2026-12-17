@@ -42,6 +42,10 @@ class AISettingsIn(BaseModel):
     vision_model: str | None = None
     daily_token_limit: int | None = Field(default=None, ge=0, le=100_000_000)
     daily_cost_limit: float | None = Field(default=None, ge=0, le=1_000_000)
+    # 思考快慢：off=关闭/最低、fast=快速、standard=标准、deep=深度；None 表示恢复默认
+    thinking_level: str | None = None
+    # 按模型 id 覆盖全局档位，如 {"user-glm": "fast"}；空对象/None 表示清除覆盖
+    model_thinking_levels: dict[str, str] | None = None
 
 
 class CustomModelIn(BaseModel):

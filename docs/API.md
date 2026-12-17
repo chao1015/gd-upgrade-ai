@@ -181,7 +181,7 @@
 | PATCH | `/ai/custom-models/{id}` | 修改导入模型 | 仅本人/管理员 |
 | DELETE | `/ai/custom-models/{id}` | 删除模型 | 仅本人/管理员 |
 | POST | `/ai/custom-models/{id}/probe` | 用已存密钥探活 | |
-| PUT | `/ai/settings` | 全局默认/备用/视觉模型、每日额度 | 管理员 |
+| PUT | `/ai/settings` | 全局默认/备用/视觉模型、每日额度、思考快慢（`thinking_level` + `model_thinking_levels`：off/fast/standard/deep） | 管理员 |
 | GET | `/ai/usage` | 用量与费用统计（`?days=`） | |
 | POST | `/ai/solve` | 智能解题（题目或临时题） | |
 | POST | `/ai/threads/{id}/messages` | 会话内连续追问 | |
