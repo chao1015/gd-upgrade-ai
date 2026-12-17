@@ -50,6 +50,43 @@ def test_parse_ua_labels():
     assert parse_ua("")["kind"] == "script"
 
 
+EDGE_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+)
+IOS_CHROME_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) CriOS/150.0.7871.181 Mobile/15E148 Safari/604.1"
+)
+
+
+def test_device_fingerprint_merges_browsers():
+    """同一设备换浏览器仍算同一台设备；不同设备/不同网络仍区分。"""
+    from app.services.access_stats import device_id, device_label, device_signature
+
+    # 同一台安卓手机：系统 Chrome 与微信内置浏览器合并
+    assert device_id("119.143.210.4", ANDROID_UA) == device_id("119.143.210.4", WECHAT_UA)
+    # 同一台 Windows 电脑：Firefox 与 Edge 合并
+    assert device_signature(WIN_UA) == device_signature(EDGE_UA)
+    # 同一台 iPhone：Safari 与 Chrome 合并
+    assert device_id("1.2.3.4", IOS_UA) == device_id("1.2.3.4", IOS_CHROME_UA)
+    # 同一 IP 下的安卓平板与 Windows 电脑仍是两台设备
+    tablet_ua = (
+        "Mozilla/5.0 (Linux; Android 16; TB710FU Build/BP2A.250605.031.A3) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+    )
+    assert device_id("113.64.72.122", tablet_ua) != device_id("113.64.72.122", WIN_UA)
+    assert device_id("113.64.72.122", tablet_ua) == device_id("113.64.72.122", WECHAT_UA.replace("23127PN0CC", "TB710FU"))
+    # 换网络（IP 变化）仍算不同设备；脚本不合并
+    assert device_id("1.2.3.4", ANDROID_UA) != device_id("5.6.7.8", ANDROID_UA)
+    assert device_id("1.2.3.4", "curl/8.23.0") != device_id("1.2.3.4", "curl/8.24.0")
+    # 列表标题只显示设备信息，不含浏览器
+    assert device_label(ANDROID_UA) == "Android 16 · 23127PN0CC"
+    assert device_label(WECHAT_UA) == "Android 16 · 23127PN0CC"
+    assert device_label(WIN_UA) == "Windows"
+    assert device_label(IOS_UA) == "iPhone · iOS 17.5"
+
+
 def test_admin_flow(client):
     from app.core import security
     from app.db.session import SessionLocal
@@ -101,18 +138,31 @@ def test_admin_flow(client):
         # 主 client 也补一张 PIN 票，供后续带登录态请求使用
         assert client.post("/api/auth/login", json={"pin": "8421"}).status_code == 200
 
-        # 6) 设备统计：三种浏览器 UA 各访问一次，脚本 UA 不计入设备
-        for ua in (WIN_UA, ANDROID_UA, IOS_UA):
-            assert client.get("/api/config", headers={"User-Agent": ua}).status_code == 200
+        # 6) 设备统计：同一设备（同 IP）下不同浏览器合并为 1 台，脚本 UA 不计入设备
+        test_ip = "198.51.100.7"
+        for ua in (WIN_UA, EDGE_UA, ANDROID_UA, WECHAT_UA, IOS_UA):
+            assert (
+                client.get("/api/config", headers={"User-Agent": ua, "X-Real-IP": test_ip}).status_code
+                == 200
+            )
         assert client.get("/api/config", headers={"User-Agent": "curl/8.23.0"}).status_code == 200
 
         data = client.get("/api/admin/overview?days=7").json()
         labels = {d["label"]: d for d in data["devices"]}
-        assert "Windows · Firefox 162" in labels
-        assert any("Android 16" in k and "23127PN0CC" in k for k in labels)
-        assert any("iPhone" in k for k in labels)
+        assert "Windows" in labels
+        assert "Android 16 · 23127PN0CC" in labels
+        assert "iPhone · iOS 17.5" in labels
+        # 同一 IP 下：Windows（Firefox+Edge）、安卓（Chrome+微信）、iPhone 共 3 台设备
+        same_ip = [d for d in data["devices"] if test_ip in d["ips"]]
+        assert len(same_ip) == 3, [d["label"] for d in same_ip]
+        by_label = {d["label"]: d for d in same_ip}
+        win = by_label["Windows"]
+        assert win["requests"] == 2 and set(win["browsers"]) == {"Firefox 162", "Edge 159"}
+        android = by_label["Android 16 · 23127PN0CC"]
+        assert android["requests"] == 2
+        assert set(android["browsers"]) == {"Chrome 150", "微信内置浏览器 8.0.50"}
         assert data["summary"]["devices_window"] >= 3
-        assert data["summary"]["requests_today"] >= 4
+        assert data["summary"]["requests_today"] >= 6
         assert len(data["daily"]) == 7
         assert data["daily"][-1]["date"] == data["today"]
         scripts = [d for d in data["devices"] if d["kind"] == "script"]

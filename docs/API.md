@@ -39,7 +39,7 @@
 | POST | `/admin/login` | 管理员登录（访问统计页专用，独立于用户账号） |
 | POST | `/admin/logout` | 管理员退出 |
 | POST | `/admin/password` | 修改管理员密码 |
-| GET | `/admin/overview` | 访问统计总览：在线/今日设备/请求数、按天趋势、设备列表 |
+| GET | `/admin/overview` | 访问统计总览：在线/今日设备/请求数、按天趋势、设备列表（按「IP + 设备型号」合并，同一设备不同浏览器算 1 台；每项含 `label`、`browsers` 等） |
 
 ## 3. 系统 `/api`（9，无模块前缀）
 

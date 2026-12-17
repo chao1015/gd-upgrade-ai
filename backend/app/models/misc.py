@@ -151,7 +151,7 @@ class AIUsageLog(OwnedMixin, Base):
 class AccessLog(Base):
     """设备访问流水（只给管理员端的「访问统计」用）。
 
-    只记录识别设备所需的最小信息：时间、设备指纹（IP + UA 的哈希）、IP、
+    只记录识别设备所需的最小信息：时间、设备指纹（IP + 设备签名（OS/机型，不含浏览器）的哈希）、IP、
     User-Agent、接口路径与状态码。不记请求体、回答、口令或任何密钥。
     """
 

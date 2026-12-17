@@ -14,6 +14,7 @@ interface DeviceItem {
   label: string
   kind: DeviceKind
   browser: string
+  browsers: string[]
   os: string
   ips: string[]
   requests: number
@@ -426,6 +427,11 @@ function AdminDashboard({ username, onLogout }: { username: string; onLogout: ()
                         <p className="mt-0.5 truncate font-mono text-[11px] text-sub">
                           {d.ips.join(' · ')}
                         </p>
+                        {d.kind !== 'script' && d.browsers.length > 0 && (
+                          <p className="mt-0.5 truncate text-[11px] text-sub">
+                            浏览器：{d.browsers.join(' · ')}
+                          </p>
+                        )}
                         <p className="mt-0.5 text-[11px] text-sub">
                           首次 {fmt(d.first_seen)} · 最近 {fmt(d.last_seen)}
                         </p>
@@ -460,8 +466,8 @@ function AdminDashboard({ username, onLogout }: { username: string; onLogout: ()
             </section>
 
             <p className="pb-4 text-center text-[11px] leading-relaxed text-sub">
-              设备按「IP + 浏览器标识」区分：同一台手机换网络（WiFi 与流量）、或换成
-              应用内浏览器打开，都会算作不同设备。访问记录保留 180 天，不含请求内容与任何密钥。
+              设备按「IP + 设备型号」合并：同一台设备切换浏览器（如 Chrome、Edge、
+              微信内置浏览器）仍算 1 台；同一台设备换网络（WiFi 与流量）会算作不同设备。访问记录保留 180 天，不含请求内容与任何密钥。
             </p>
           </div>
         ) : null}

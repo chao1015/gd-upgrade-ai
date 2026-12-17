@@ -266,7 +266,7 @@ normal GET /api/system/backups/not-exists.db -> 404（说明没有 403 管理员
 | AI 错误信息 | `_scrub`/`_scrub_all` 抹掉已知 API Key、`sk-...` 模式后再写 `ai_usage_logs`/返回错误（测试 `test_fallback_to_backup_model_and_error_scrub` 覆盖） |
 | 模型清单/探活/用量 | 仅返回 `key_masked`、模型信息与 token/费用，不返回密钥 |
 | 请求体/口令 | 业务日志不打印请求体；密码/口令通过 JSON body 传输，不进入 URL（**例外**：旧 `DELETE /api/auth/pin?current_pin=...` 用 query 传旧口令，会进 Nginx/uvicorn 访问日志；线上 PIN 未启用，且该接口仅兼容遗留） |
-| 访问日志（`access_logs` 表） | 仅记录：时间、设备指纹（`sha1(ip|ua)` 前 12 位）、IP、User-Agent、路径、状态码；不含请求体与密钥；保留 180 天，启动时清理过期；仅管理员通过 `/admin` 查看 |
+| 访问日志（`access_logs` 表） | 仅记录：时间、设备指纹（`sha1(ip|设备签名)` 前 12 位，设备签名只含 OS/机型不含浏览器，同一设备换浏览器合并统计）、IP、User-Agent、路径、状态码；不含请求体与密钥；保留 180 天，启动时清理过期；仅管理员通过 `/admin` 查看 |
 | 服务端日志 | uvicorn/Nginx 标准访问日志（路径+状态码+UA），`server_tokens off` 隐藏 Nginx 版本；日志文件在宿主机 `/opt/zb2027/logs` |
 | `.env` / 备份 | 不写入日志；`.env` 600；备份含敏感数据需 600 |
 

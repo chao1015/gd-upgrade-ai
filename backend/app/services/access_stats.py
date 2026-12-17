@@ -1,8 +1,9 @@
 """设备访问统计：把 /api 请求按「设备」聚合，供管理员端的访问统计页使用。
 
 设计取舍：
-- 设备指纹 = IP + User-Agent 的哈希。同一台手机换网络（WiFi↔流量）会算成
-  新设备，这是无登录体系下的固有限制，宁可多算也不引入追踪 Cookie。
+- 设备指纹 = IP + 设备签名（OS + 机型，不含浏览器）的哈希。同一台设备换浏览器
+  （Chrome / Edge / 微信内置浏览器等）仍算同一台设备；同一台设备换网络
+  （WiFi↔流量）会算成新设备，这是无登录体系下的固有限制，宁可多算也不引入追踪 Cookie。
 - 只有浏览器算「设备」；curl / python 脚本等归为 script，默认不计入设备数。
 - 只落库最小字段（时间、指纹、IP、UA、路径、状态码），不含请求体与任何密钥。
 """
@@ -124,8 +125,76 @@ def parse_ua(ua: str | None) -> dict:
     return {"label": f"其他设备 · {browser}", "kind": "desktop", "browser": browser, "os": ""}
 
 
+def _android_model(ua: str) -> str:
+    m = re.search(r"Android\s+[\d.]+;\s*([^;)]+)", ua)
+    if not m:
+        return ""
+    model = re.sub(r"\s*Build/.*$", "", m.group(1)).strip()
+    if model.lower() in {"wv", "k", "mobile"} or model.lower().startswith("wv "):
+        return ""
+    return model
+
+
+def device_signature(ua: str | None) -> str:
+    """设备签名：只认设备本身（平台 + 机型），刻意忽略浏览器与浏览器版本。
+
+    这样同一台设备用 Chrome、Edge 或应用内浏览器打开，得到的签名一致，合并为一个访客。
+    脚本/未知客户端仍按完整 UA 区分，避免把不同工具混为一谈。
+    """
+    ua = (ua or "").strip()
+    info = parse_ua(ua)
+    if info["kind"] == "script":
+        return f"script|{ua}"
+    if re.search(r"Android\s+[\d.]+", ua):
+        return f"android|{_android_model(ua) or info['kind']}"
+    if re.search(r"iPhone|iPad|iPod", ua):
+        device = "iPad" if "iPad" in ua else ("iPod" if "iPod" in ua else "iPhone")
+        return f"ios|{device}"
+    if "OpenHarmony" in ua or "HarmonyOS" in ua:
+        return "harmony"
+    if "Windows" in ua:
+        return "windows"
+    if "Mac OS X" in ua or "Macintosh" in ua:
+        return "macos"
+    if "CrOS" in ua:
+        return "chromeos"
+    if "Linux" in ua:
+        return "linux"
+    return f"other|{info['kind']}"
+
+
+def device_label(ua: str | None) -> str:
+    """设备列表里的标题：只显示设备信息，不再带浏览器（浏览器在 browsers 字段单独列）。"""
+    ua = (ua or "").strip()
+    info = parse_ua(ua)
+    if info["kind"] == "script":
+        return info["label"]
+    m = re.search(r"Android\s+([\d.]+)", ua)
+    if m:
+        model = _android_model(ua)
+        return f"Android {m.group(1)}" + (f" · {model}" if model else "")
+    if re.search(r"iPhone|iPad|iPod", ua):
+        ios_ver = ""
+        mv = re.search(r"OS (\d+)[_.](\d+)", ua)
+        if mv:
+            ios_ver = f"{mv.group(1)}.{mv.group(2)}"
+        device = "iPad" if "iPad" in ua else ("iPod" if "iPod" in ua else "iPhone")
+        return f"{device} · iOS {ios_ver}".rstrip()
+    if "OpenHarmony" in ua or "HarmonyOS" in ua:
+        return "HarmonyOS"
+    if "Windows" in ua:
+        return "Windows"
+    if "Mac OS X" in ua or "Macintosh" in ua:
+        return "macOS"
+    if "CrOS" in ua:
+        return "ChromeOS"
+    if "Linux" in ua:
+        return "Linux"
+    return "其他设备"
+
+
 def device_id(ip: str | None, ua: str | None) -> str:
-    raw = f"{ip or ''}|{ua or ''}".encode("utf-8", "ignore")
+    raw = f"{ip or ''}|{device_signature(ua)}".encode("utf-8", "ignore")
     return hashlib.sha1(raw).hexdigest()[:12]
 
 
@@ -194,11 +263,13 @@ def overview(db: Session, days: int = 7, now: datetime | None = None) -> dict:
     requests_today = 0
     blocked_today = 0
 
-    for ts, did, ip, ua, status in rows:
+    for ts, _stored_did, ip, ua, status in rows:
         ts = ensure_utc(ts)
         day = ts.astimezone(local_tz).date()
         info = parse_ua(ua)
         is_script = info["kind"] == "script"
+        # 用「IP + 设备签名」重新归并，历史流水同样按设备合并，无需迁移旧数据
+        did = device_id(ip, ua)
         if day in daily:
             daily[day]["requests"] += 1
             if not is_script:
@@ -213,6 +284,8 @@ def overview(db: Session, days: int = 7, now: datetime | None = None) -> dict:
             {
                 "device_id": did,
                 "ua": ua or "",
+                "label": device_label(ua),
+                "browsers": {},
                 "ips": {},
                 "requests": 0,
                 "days": set(),
@@ -221,6 +294,8 @@ def overview(db: Session, days: int = 7, now: datetime | None = None) -> dict:
                 "info": info,
             },
         )
+        if info["browser"]:
+            d["browsers"][info["browser"]] = d["browsers"].get(info["browser"], 0) + 1
         d["ips"][ip] = d["ips"].get(ip, 0) + 1
         d["requests"] += 1
         d["days"].add(day)
@@ -233,12 +308,14 @@ def overview(db: Session, days: int = 7, now: datetime | None = None) -> dict:
     for d in agg.values():
         info = d["info"]
         age = (now - d["last"]).total_seconds()
+        browsers = sorted(d["browsers"], key=lambda k: (-d["browsers"][k], k))
         devices.append(
             {
                 "device_id": d["device_id"],
-                "label": info["label"],
+                "label": d["label"],
                 "kind": info["kind"],
-                "browser": info["browser"],
+                "browser": " / ".join(browsers),
+                "browsers": browsers,
                 "os": info["os"],
                 "ips": sorted(d["ips"], key=lambda k: -d["ips"][k])[:5],
                 "requests": d["requests"],
