@@ -16,3 +16,5 @@ openpyxl>=3.1.0
 # 历年真题资料库（阶段二）：PDF/Word 原文提取
 pymupdf>=1.24.0
 python-docx>=1.1.0
+# 扫描件/图片页走视觉转写前的预处理（ocr_local.prepare_image 依赖 Pillow）
+pillow>=10.0.0
