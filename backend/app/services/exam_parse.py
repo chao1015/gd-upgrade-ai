@@ -1030,10 +1030,18 @@ async def run_parse_batch(batch_id: int) -> None:
                     )
                 )
 
+        from app.services.exam_dedupe import apply_duplicate_marks
+
+        dup_stats = {"exact": 0, "similar": 0}
         for row in candidates:
             cand = QuestionCandidate(**row)
             db.add(cand)
             db.flush()
+            matches = apply_duplicate_marks(db, cand)
+            if matches.get("exact"):
+                dup_stats["exact"] += 1
+            elif matches.get("similar"):
+                dup_stats["similar"] += 1
             db.add(
                 CandidateRevision(
                     candidate_id=cand.id,
@@ -1057,6 +1065,7 @@ async def run_parse_batch(batch_id: int) -> None:
             "extract": {k: v for k, v in extract_stats.items() if k != "warnings"},
             "warnings": extract_stats.get("warnings", []),
             "candidates": cand_stats,
+            "duplicates": dup_stats,
             "answer_items": len(raw_answers),
             "answer_index": len(answer_index),
         }

@@ -7,7 +7,9 @@ import AiOcr from './pages/AiOcr'
 import Dashboard from './pages/Dashboard'
 import Exam from './pages/Exam'
 import ExamBank from './pages/ExamBank'
+import ExamBankQuality from './pages/ExamBankQuality'
 import ExamBankReview from './pages/ExamBankReview'
+import ExamBankStats from './pages/ExamBankStats'
 import Knowledge from './pages/Knowledge'
 import Materials from './pages/Materials'
 import Mistakes from './pages/Mistakes'
@@ -55,6 +57,8 @@ export default function App() {
           <Route path="materials" element={<Materials />} />
           <Route path="exam-bank" element={<ExamBank />} />
           <Route path="exam-bank/papers/:id/review" element={<ExamBankReview />} />
+          <Route path="exam-bank/quality" element={<ExamBankQuality />} />
+          <Route path="exam-bank/stats" element={<ExamBankStats />} />
           <Route path="stats" element={<Stats />} />
           <Route path="settings" element={<Settings />} />
         </Route>

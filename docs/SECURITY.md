@@ -379,3 +379,14 @@ ufw status
 openssl x509 -in deploy/certs/server.crt -noout -dates
 # 只读查询：pin enabled / admin configured / AUTH_DISABLED
 ```
+
+
+## 6.3 历年真题资料库（阶段三 + 阶段五）
+
+- `/api/exam-bank/*` 全部 `require_admin()`：匿名 401、普通账号 403；`POST /retrieve` 的 `include_pilot` 也仅管理员可调用，结果单列标记不混入普通检索。
+- 转正/发布安全门槛：版权状态为 `unknown`/`restricted` 时拒绝转正与发布（409 `copyright_blocked`）；`answer_origin='inferred'` 的 AI 推测答案必须人工核定后才能转正；`official` 答案必须带齐文件/页码/原文且与留档原文一致；近似重复需显式 `force+reason` 才可通过（精确重复不可 force，防止重复入库与误覆盖）。
+- 发布隔离：转正题 `is_active` 严格跟随试卷 `publish_status`（默认 `pilot` → `False`），普通用户题库/练习/组卷/统计均只读 `is_active=True`；发布/取消发布/归档/软删均写 `candidate_revisions` 与审计日志。
+- 官方统计与检索只读已发布 official 卷且答案已审题，排除试点卷/mock/ai_generated/存量未标注/归档/软删/inferred；避免未审定或未授权内容进入对用户展示的统计口径。
+- 溯源与核验记录只增不删：`candidate_revisions` / `parse_quality_reviews` 无更新/删除接口，抽样结论提交后不可修改；核验提交、抽样、发布/取消发布均写审计。
+- 考纲上传：仅管理员；`copyright_status='authorized'` 必须填写权利人；存储仍走 `services/storage.py`（本地 600/700）并写审计。
+- 前端 `readError` 支持结构化 `detail`（如 `copyright_blocked`、`similar_exists`），不泄露服务器路径/堆栈。

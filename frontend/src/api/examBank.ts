@@ -104,6 +104,8 @@ async function readError(res: Response): Promise<string> {
   try {
     const data = await res.json()
     if (typeof data.detail === 'string') msg = data.detail
+    else if (data.detail && typeof data.detail === 'object' && !Array.isArray(data.detail))
+      msg = data.detail.message || JSON.stringify(data.detail)
     else if (Array.isArray(data.detail))
       msg = data.detail.map((d: { msg?: string }) => d.msg ?? '').filter(Boolean).join('；')
   } catch {
@@ -157,6 +159,153 @@ export const examBankApi = {
     api.post<CandidateDetail>(`/exam-bank/candidates/${id}/reject`, {
       reason: reason || null,
     }),
+  similarCandidate: (id: number) => api.get<SimilarResult>(`/exam-bank/candidates/${id}/similar`),
+  resolveAnswer: (id: number, body: ResolveAnswerBody) =>
+    api.post<CandidateDetail>(`/exam-bank/candidates/${id}/resolve-answer`, body),
+  approveCandidate: (id: number, body: ApproveBody = {}) =>
+    api.post<ApproveResult>(`/exam-bank/candidates/${id}/approve`, body),
+  approveClean: (paperId: number) =>
+    api.post<BatchApproveResult>(`/exam-bank/papers/${paperId}/approve-clean`),
+  publishPaper: (paperId: number, confirm: boolean) =>
+    api.post<ExamPaper>(`/exam-bank/papers/${paperId}/publish`, { confirm }),
+  unpublishPaper: (paperId: number) =>
+    api.post<ExamPaper>(`/exam-bank/papers/${paperId}/unpublish`),
+  traceQuestion: (questionId: number) => api.get<TraceData>(`/exam-bank/trace/question/${questionId}`),
+  traceCandidate: (candidateId: number) => api.get<TraceData>(`/exam-bank/trace/candidate/${candidateId}`),
+  samplePaper: (paperId: number, body: { ratio?: number; n?: number }) =>
+    api.post<SampleResult>(`/exam-bank/papers/${paperId}/sample`, body),
+  qualityReviews: (params: Record<string, unknown> = {}) =>
+    api.get<{ total: number; items: QualityReview[] }>(`/exam-bank/quality/reviews${qs(params)}`),
+  submitReview: (
+    reviewId: number,
+    body: { stem: string; options?: string; answer: string; note?: string },
+  ) => api.post<QualityReview>(`/exam-bank/quality/reviews/${reviewId}`, body),
+  qualityStats: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/quality/stats${qs(params)}`),
+  statsOverview: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/stats/overview${qs(params)}`),
+  statsNodes: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/stats/nodes${qs(params)}`),
+  statsTypes: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/stats/types${qs(params)}`),
+  statsDifficulty: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/stats/difficulty${qs(params)}`),
+  statsTrend: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/stats/trend${qs(params)}`),
+  statsSources: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/stats/sources${qs(params)}`),
+  statsPilot: (params: Record<string, unknown> = {}) =>
+    api.get<Record<string, any>>(`/exam-bank/stats/pilot${qs(params)}`),
+  retrieve: (body: Record<string, unknown>) =>
+    api.post<{ total: number; items: Record<string, any>[] }>('/exam-bank/retrieve', body),
+}
+
+export interface SimilarItem {
+  kind: 'question' | 'candidate'
+  id: number
+  candidate_id?: number
+  question_id?: number | null
+  paper_id: number | null
+  paper_title: string | null
+  source_year: number | null
+  seq: string | null
+  stem: string
+  source: string | null
+  origin?: string
+  status?: string
+  similarity: number
+  hamming: number
+  jaccard: number
+}
+
+export interface SimilarResult {
+  candidate_id: number
+  exact: SimilarItem[]
+  similar: SimilarItem[]
+  thresholds: { hamming: number; jaccard: number }
+}
+
+export interface ResolveAnswerBody {
+  answer?: string
+  note: string
+  answer_file_id?: number
+  answer_page_no?: number
+  answer_raw_text?: string
+}
+
+export interface ApproveBody {
+  force?: boolean
+  reason?: string
+  no_official_answer?: boolean
+  note?: string
+}
+
+export interface ApproveResult {
+  candidate_id: number
+  question_id: number
+  created: boolean
+  is_active: boolean
+  message: string
+}
+
+export interface BatchApproveResult {
+  paper_id: number
+  approved_count: number
+  skipped_count: number
+  question_ids: number[]
+  skipped: { candidate_id: number; reasons: string[] }[]
+}
+
+export interface TraceData {
+  paper: Record<string, any> | null
+  subject: Record<string, any> | null
+  batch: Record<string, any> | null
+  candidate: Record<string, any> | null
+  question?: Record<string, any>
+  stem_evidence: Record<string, any> | null
+  answer_evidence: Record<string, any> | null
+  snapshot: Record<string, any> | null
+  timeline: { action: string; at: string | null; actor_name: string | null; diff: any; note: string | null }[]
+  reviews: Record<string, any>[]
+}
+
+export interface SampleResult {
+  paper_id: number
+  sample_batch_no: string
+  total_approved: number
+  sampled: number
+  review_ids: number[]
+}
+
+export interface QualityReview {
+  id: number
+  paper_id: number
+  candidate_id: number
+  question_id: number | null
+  sample_batch_no: string
+  status: 'pending' | 'done'
+  verdict: Record<string, any> | null
+  sampled_by: number | null
+  verifier_id: number | null
+  verified_at: string | null
+  created_at: string | null
+  candidate_stem?: string | null
+  candidate_seq?: string | null
+  candidate_question_type?: string | null
+}
+
+export const REVISION_ACTION_LABELS: Record<string, string> = {
+  parse: 'AI 解析',
+  edit: '人工编辑',
+  resolve_answer: '核定答案',
+  approve: '审核通过（转正）',
+  reject: '忽略',
+  supersede: '被新批次替代',
+  sync_question: '同步正式题目',
+  publish: '发布',
+  unpublish: '取消发布',
+  sample: '抽样核验',
+  verify: '核验完成',
 }
 
 export const PAPER_KIND_LABELS: Record<PaperKind, string> = {

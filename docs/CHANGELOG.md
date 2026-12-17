@@ -5,6 +5,28 @@
 
 ---
 
+## 历年真题资料库 · 阶段三 + 阶段五（2026-12-17，本地完成，未部署）
+
+- 按 `docs/13-历年真题资料库方案.md` v3 完成「查重 + 核定答案 + 转正 + 发布 + 溯源 + 抽样核验 + 双口径质量统计」与「官方口径统计 + 检索 + 考纲」，仍不修改存量 2333 题与用户/学习记录；试卷默认 `pilot`（转正题 `is_active=False`，普通用户不可见）
+- 查重 `services/exam_dedupe.py`：两级判定（`norm_hash` 精确重复不可 force；SimHash 汉明距离 ≤3 且 3-gram Jaccard ≥0.82 近似重复需 `force+理由`）；范围 = 全库全局题（含本卷已转正题）+ 其他试卷当前生效批次候选，排除本卷历史批次与 `superseded/rejected`；解析落库后自动打标（精确 → `duplicate` + `重复题`，近似 → `similarity_score` + `疑似重复`），转正时强制再查一次；新增 `GET /candidates/{id}/similar`
+- 核定答案 `POST /candidates/{id}/resolve-answer`：必填 `note` 核定依据；答案必须在选项字母内（单选仅 1 个）；可附 `answer_file_id/answer_page_no/answer_raw_text` 并校验原文可查；置 `answer_origin='manual'`、清除答案类 flag、写 `resolve_answer` 修订
+- 审核通过 `POST /candidates/{id}/approve`：版权门槛（`unknown/restricted` 409 `copyright_blocked`）、当前批次校验、答案门槛（`inferred` 409 需先核定；`official` 必须带齐且原文可查；主观/编程/填空无标答需显式 `no_official_answer+note`）、精确重复 409、近似重复 409 `similar_exists`（`force=true+reason` 才通过并记 `dup_override_reason`）、幂等返回已有 `question_id`；转正写 `Question`（`owner_id=NULL`、`is_active=(publish_status=='published')`、`source_type/paper_id/source_year/norm_hash/simhash/stem_hash/tags`），`difficulty/score` 为空默认 3/2.0 并在审计留痕
+- 批量通过 `POST /papers/{id}/approve-clean`（仅当前批次 `pending`、无 flag、非重复、答案完整）；已转正候选题编辑同步更新正式题目（`sync_question` 审计）
+- 发布/取消发布 `POST /papers/{id}/publish`（`confirm=true`；仅 pilot、未归档、版权允许且有待转正题；批量置 `is_active=True`、逐题写 `publish` 修订）与 `/unpublish`（回到 pilot、批量 `is_active=False`，不删题、不回退审核）；发布/取消发布均需无解析中批次
+- 溯源 `GET /trace/question/{id}`、`GET /trace/candidate/{id}`：分 `stem_evidence` / `answer_evidence`（含文件、页码、原文、提取方式、AI 解析证据）、`batch`、`snapshot`、`timeline`（`parse/edit/resolve_answer/approve/reject/supersede/publish/unpublish/sample/verify`）、`reviews`、版权与发布状态
+- 抽样核验：`POST /papers/{id}/sample`（默认 10% 至少 5 题或指定 `n`，仅当前批次已通过候选，随机生成 `sample_batch_no` 与待核验记录、`verify_status='sampled'`）；`GET /quality/reviews`；`POST /quality/reviews/{id}`（题干/选项/答案三分类 `correct/partial/wrong/na`，已提交不可改，`verify_status='verified'`）
+- 质量统计 `GET /quality/stats`：口径 A 审核修订率（比较 `parsed_snapshot` 与最终字段，归一化忽略空白/标点/选项顺序，仅统计 AI 有输出题，含 `missing`、Wilson 95% 区间与样本<30 提示）；口径 B 抽样核验分字段输出 `counts{correct,partial,wrong,na}`、`strict_accuracy`（二项比例 + Wilson）、`weighted_score`（仅点估计 `{n,score}`，**不配区间**）、`all_correct_rate`（二项比例 + Wilson）；按试卷/批次（paper_id+batch_no）/模型/prompt 版本/月份分组、置信度校准、flag 分布、`definitions` 口径说明
+- 官方统计口径 `services/exam_stats.py::official_stats_query`（硬约束）：`paper_id` 非空、`source_type='official'`、`is_active=1`、`owner_id IS NULL`、试卷 `paper_kind='official'` + `publish_status='published'` + 未归档未软删 + 版权允许、存在 `approved` 候选且 `answer_origin∈{official,manual}`；接口 `GET /stats/overview|nodes|types|difficulty|trend|sources|pilot`；`/stats/sources` 各来源独立、不并入官方；`/stats/pilot` 单列试点并标注未发布
+- 检索 `POST /retrieve`：默认只返回已发布且启用题（试点卷排除）；`include_pilot=true`（仅管理员）返回试点并单列 `publish_status='pilot'`；支持年份/知识点/题型/难度/来源/关键词/`exclude_ids`/`limit≤100`
+- 考纲 `POST /syllabus`（multipart 上传 PDF/DOCX/TXT 尽力提取纯文本、校验版权 `authorized` 权利人必填）、`GET /syllabus`
+- 题库接口：`GET /api/questions` 新增可选 `source_type/source_year/paper_id` 过滤（向后兼容），`QuestionOut` 增加 `source_type/paper_id/source_year`
+- 前端：审核工作台新增核定答案/通过（相似重复 force+理由、主观题无标答勾选）/相似题对比/溯源面板/批量通过/抽样核验；新增 `/exam-bank/quality` 质量与核验页（双口径卡片、待核验表单、按批次模型对比）与 `/exam-bank/stats` 真题分析页（官方口径、来源对比、试点单列）；资料库列表新增发布/取消发布与质量/分析入口；侧栏管理员导航新增「真题质量核验」「真题分析」
+- 测试：新增 `tests/test_exam_bank_stage3.py` 7 个用例（权限、核定/转正/幂等/发布可见性/取消发布、精确与近似查重与 force、批量通过与版权门槛、抽样与双口径统计、官方口径排除试点/mock/存量/归档/inferred、检索、考纲上传）；后端 **118 passed**；前端 `npm run typecheck && npm run build` 通过（产物 `index-nn4KxhVB.js`）
+- 同步文档：`API.md`（18 模块 / 177 端点，exam-bank 38 个）、`SECURITY.md`、`TESTING.md`、`ARCHITECTURE.md`、方案文档状态行；数据库结构无变化（沿用阶段一 41 张表 / 5 列）
+- 待办：阶段四 2–3 份真实试卷试点（先 `pilot` 不可见态，含视觉转写扫描答案卷，产出试点报告）→ 全量上线与线上验证
+
+---
+
 ## 历年真题资料库 · 阶段二（2026-12-17，本地完成，未部署）
 
 - 按 `docs/13-历年真题资料库方案.md` v3 完成「原文提取 + AI 拆题 + 独立答案卷匹配 + 人工审核工作台」，**仍未接转正/查重/发布/统计**（阶段三及以后），不破坏现有 2333 道存量题、用户与学习记录

@@ -103,6 +103,9 @@ def list_questions(
     difficulty_min: int | None = Query(None, ge=1, le=5),
     difficulty_max: int | None = Query(None, ge=1, le=5),
     keyword: str | None = None,
+    source_type: str | None = None,
+    source_year: int | None = None,
+    paper_id: int | None = None,
     include_inactive: bool = False,
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
@@ -119,6 +122,12 @@ def list_questions(
         stmt = stmt.where(Question.difficulty <= difficulty_max)
     if keyword:
         stmt = stmt.where(Question.stem.contains(keyword))
+    if source_type:
+        stmt = stmt.where(Question.source_type == source_type)
+    if source_year:
+        stmt = stmt.where(Question.source_year == source_year)
+    if paper_id:
+        stmt = stmt.where(Question.paper_id == paper_id)
     if not include_inactive:
         stmt = stmt.where(Question.is_active.is_(True))
     if node_id:

@@ -17,8 +17,11 @@ import {
   PAPER_KIND_LABELS,
   PAPER_STATUS_LABELS,
   QUESTION_TYPE_LABELS,
+  REVISION_ACTION_LABELS,
   examBankApi,
   type ExamPaper,
+  type SimilarResult,
+  type TraceData,
 } from '../api/examBank'
 import {
   Card,
@@ -50,12 +53,6 @@ const ORIGIN_TONE: Record<string, string> = {
   missing: 'border-line bg-raise text-sub',
 }
 
-const REVISION_ACTION_LABELS: Record<string, string> = {
-  parse: 'AI 解析',
-  edit: '人工编辑',
-  reject: '忽略',
-  supersede: '被新批次替代',
-}
 
 interface EditForm {
   seq: string
@@ -127,6 +124,25 @@ export default function ExamBankReview() {
   const [rejecting, setRejecting] = useState<Candidate | null>(null)
   const [rejectReason, setRejectReason] = useState('')
   const [rejectError, setRejectError] = useState('')
+
+  // 阶段三：核定答案 / 通过（含相似重复 force）/ 相似对比 / 溯源 / 批量通过 / 抽样
+  const [resolving, setResolving] = useState<Candidate | null>(null)
+  const [resolveAnswer, setResolveAnswer] = useState('')
+  const [resolveNote, setResolveNote] = useState('')
+  const [resolveError, setResolveError] = useState('')
+  const [similarData, setSimilarData] = useState<SimilarResult | null>(null)
+  const [similarTitle, setSimilarTitle] = useState('')
+  const [approving, setApproving] = useState<Candidate | null>(null)
+  const [approveReason, setApproveReason] = useState('')
+  const [approveError, setApproveError] = useState('')
+  const [approveSimilar, setApproveSimilar] = useState<SimilarResult | null>(null)
+  const [approveNoAnswer, setApproveNoAnswer] = useState(false)
+  const [approveNote, setApproveNote] = useState('')
+  const [trace, setTrace] = useState<TraceData | null>(null)
+  const [traceTitle, setTraceTitle] = useState('')
+  const [sampleOpen, setSampleOpen] = useState(false)
+  const [sampleMode, setSampleMode] = useState<'default' | 'n'>('default')
+  const [sampleN, setSampleN] = useState('5')
 
   useEffect(() => {
     authApi
@@ -320,6 +336,154 @@ export default function ExamBankReview() {
     }
   }
 
+  const openResolve = (c: Candidate) => {
+    setResolveError('')
+    setResolveAnswer(c.answer || c.ai_suggested_answer || '')
+    setResolveNote('')
+    setResolving(c)
+  }
+
+  const confirmResolve = async () => {
+    if (!resolving) return
+    if (!resolveNote.trim()) return setResolveError('请填写核定依据')
+    if (!resolveAnswer.trim()) return setResolveError('核定答案不能为空')
+    setSaving(true)
+    setResolveError('')
+    try {
+      await examBankApi.resolveAnswer(resolving.id, {
+        answer: resolveAnswer.trim(),
+        note: resolveNote.trim(),
+      })
+      setResolving(null)
+      setMsg('已核定答案（来源记为「管理员核定」，并写入修订记录）')
+      await loadCandidates()
+    } catch (e) {
+      setResolveError((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const openSimilar = async (c: Candidate) => {
+    setError('')
+    try {
+      const data = await examBankApi.similarCandidate(c.id)
+      setSimilarData(data)
+      setSimilarTitle(`候选 #${c.id} · 第 ${c.seq || '?'} 题`)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const openTrace = async (c: Candidate) => {
+    setError('')
+    try {
+      const data = await examBankApi.traceCandidate(c.id)
+      setTrace(data)
+      setTraceTitle(`候选 #${c.id} · 第 ${c.seq || '?'} 题`)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const doApprove = async (c: Candidate, body: { force?: boolean; reason?: string; no_official_answer?: boolean; note?: string } = {}) => {
+    setSaving(true)
+    setApproveError('')
+    try {
+      const res = await examBankApi.approveCandidate(c.id, body)
+      setApproving(null)
+      setApproveReason('')
+      setApproveSimilar(null)
+      setApproveNoAnswer(false)
+      setApproveNote('')
+      setMsg(`${res.message}（题目 #${res.question_id}）`)
+      await refreshAll()
+      return true
+    } catch (e) {
+      setApproveError((e as Error).message)
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const onApproveClick = async (c: Candidate) => {
+    if (running || saving) return
+    setApproveError('')
+    setApproveReason('')
+    setApproveNoAnswer(false)
+    setApproveNote('')
+    setApproveSimilar(null)
+    // 先查相似题：近似重复需要管理员确认并填写理由（force），精确重复直接拒绝
+    try {
+      const sim = await examBankApi.similarCandidate(c.id)
+      if (sim.exact.length > 0) {
+        setSimilarData(sim)
+        setSimilarTitle(`候选 #${c.id} · 第 ${c.seq || '?'} 题（精确重复，不可转正）`)
+        return
+      }
+      if (sim.similar.length > 0) {
+        setApproveSimilar(sim)
+        setApproving(c)
+        return
+      }
+    } catch {
+      /* 相似查询失败不阻断，交后端强校验 */
+    }
+    await doApprove(c, {})
+  }
+
+  const confirmForceApprove = async () => {
+    if (!approving) return
+    if (!approveReason.trim()) return setApproveError('忽略相似重复必须填写理由')
+    await doApprove(approving, { force: true, reason: approveReason.trim() })
+  }
+
+  const confirmNoAnswerApprove = async () => {
+    if (!approving) return
+    if (!approveNote.trim()) return setApproveError('主观题无标准答案必须填写备注')
+    await doApprove(approving, { no_official_answer: true, note: approveNote.trim() })
+  }
+
+  const batchApprove = async () => {
+    if (
+      !window.confirm(
+        '确定批量通过当前生效批次中「无复核标记、非重复、答案完整（原文/已核定）」的候选题吗？被跳过的题会列在结果里。',
+      )
+    )
+      return
+    setBusy(true)
+    setError('')
+    setMsg('')
+    try {
+      const res = await examBankApi.approveClean(paperId)
+      setMsg(
+        `批量通过完成：成功转正 ${res.approved_count} 题` +
+          (res.skipped_count ? `，跳过 ${res.skipped_count} 题（${res.skipped.slice(0, 3).map((s) => `#${s.candidate_id}: ${s.reasons.join('/')}`).join('；')}）` : ''),
+      )
+      await refreshAll()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const doSample = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      const body = sampleMode === 'n' ? { n: Number(sampleN) || 5 } : {}
+      const res = await examBankApi.samplePaper(paperId, body)
+      setSampleOpen(false)
+      setMsg(`已生成抽样核验批次 ${res.sample_batch_no}：从 ${res.total_approved} 题中抽取 ${res.sampled} 题，请到「质量与核验」页完成核验`)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   if (isAdmin === false) {
@@ -364,6 +528,24 @@ export default function ExamBankReview() {
                   : status.latest_batch?.status === 'failed'
                     ? '重试解析'
                     : '开始解析'}
+            </button>
+            <button
+              className="btn"
+              disabled={running || busy || paper.approved_count >= paper.question_count}
+              onClick={batchApprove}
+              title="仅通过当前批次中无复核标记、非重复、答案完整的候选题"
+            >
+              批量通过干净题
+            </button>
+            <button
+              className="btn"
+              disabled={running || busy || paper.approved_count === 0}
+              onClick={() => {
+                setSampleN(String(Math.max(5, Math.ceil(paper.approved_count * 0.1))))
+                setSampleOpen(true)
+              }}
+            >
+              抽样核验
             </button>
           </div>
           <div>
@@ -513,7 +695,7 @@ export default function ExamBankReview() {
         <div className="space-y-3">
           <SectionTitle
             title="候选题审核"
-            desc="编辑题干/选项/解析/分值等会写入修订记录；答案核定与转正将在后续阶段提供"
+            desc="编辑/核定答案/通过都会写入修订记录；通过后转正为正式题目（试点卷默认不向普通用户开放）"
             right={
               <label className="flex items-center gap-1.5 text-[12px] text-sub">
                 <input
@@ -533,6 +715,8 @@ export default function ExamBankReview() {
               ['', '全部'],
               ['pending', '待审核'],
               ['needs_review', '待核对'],
+              ['duplicate', '重复'],
+              ['approved', '已通过'],
               ['rejected', '已忽略'],
               ['superseded', '历史批次（只读）'],
             ].map(([value, label]) => (
@@ -607,11 +791,15 @@ export default function ExamBankReview() {
                         {ANSWER_ORIGIN_LABELS[c.answer_origin] || c.answer_origin}
                         {c.answer ? `：${c.answer}` : ''}
                       </div>
-                      {c.answer_origin === 'official' && (
+                      {(c.answer_origin === 'official' || c.answer_origin === 'manual') && (
                         <p className="mt-0.5 text-[11px] opacity-80">
-                          出处：文件 #{c.answer_file_id ?? '—'} 第 {c.answer_page_no ?? '—'} 页
+                          {c.answer_origin === 'manual' ? '管理员核定' : '出处'}：文件 #{c.answer_file_id ?? '—'} 第 {c.answer_page_no ?? '—'} 页
                           {c.answer_raw_text ? ` · 原文片段「${c.answer_raw_text}」` : ''}
+                          {c.answer_origin === 'manual' && !c.answer_file_id ? '（未标注原文出处）' : ''}
                         </p>
+                      )}
+                      {c.answer_origin === 'manual' && c.ai_suggested_answer && c.ai_suggested_answer !== c.answer && (
+                        <p className="mt-0.5 text-[11px] opacity-80">AI 原建议：{c.ai_suggested_answer}（非官方）</p>
                       )}
                       {c.answer_origin === 'inferred' && (
                         <p className="mt-0.5 text-[11px] opacity-80">
@@ -650,6 +838,29 @@ export default function ExamBankReview() {
                       <button
                         className="btn"
                         disabled={readonly || c.status === 'rejected' || c.status === 'approved' || running}
+                        onClick={() => openResolve(c)}
+                        title="人工核定答案（来源记为管理员核定，必须填写依据）"
+                      >
+                        核定答案
+                      </button>
+                      <button
+                        className="btn btn-primary"
+                        disabled={
+                          readonly ||
+                          running ||
+                          saving ||
+                          c.status === 'rejected' ||
+                          c.status === 'approved' ||
+                          c.status === 'duplicate'
+                        }
+                        onClick={() => onApproveClick(c)}
+                        title="审核通过并转正为正式题目（pilot 卷普通用户不可见）"
+                      >
+                        通过
+                      </button>
+                      <button
+                        className="btn"
+                        disabled={readonly || c.status === 'rejected' || c.status === 'approved' || running}
                         onClick={() => {
                           setRejectError('')
                           setRejectReason('')
@@ -657,6 +868,12 @@ export default function ExamBankReview() {
                         }}
                       >
                         忽略
+                      </button>
+                      <button className="btn" onClick={() => openSimilar(c)}>
+                        相似题
+                      </button>
+                      <button className="btn" onClick={() => openTrace(c)}>
+                        溯源
                       </button>
                       <span className="flex-1" />
                       <span className="text-[11px] text-sub">候选 #{c.id} · 批次 #{c.batch_no}</span>
@@ -733,7 +950,7 @@ export default function ExamBankReview() {
                   : ''}
               </p>
               <p className="mt-0.5">
-                本表单不修改答案与 AI 原始快照（快照用于准确率统计与追溯，永不被编辑覆盖）；答案核定与转正在后续阶段提供。
+                本表单不修改答案与 AI 原始快照（快照用于准确率统计与追溯，永不被编辑覆盖）；答案请在卡片上点「核定答案」。
               </p>
             </div>
             <ErrorBar message={editError} />
@@ -946,6 +1163,331 @@ export default function ExamBankReview() {
           </div>
         )}
       </Modal>
+
+      {/* 核定答案 */}
+      <Modal
+        open={resolving !== null}
+        onClose={() => !saving && setResolving(null)}
+        title={resolving ? `核定答案 · 第 ${resolving.seq || '?'} 题（候选 #${resolving.id}）` : '核定答案'}
+        width={520}
+      >
+        {resolving && (
+          <div className="space-y-3">
+            <div className="rounded-lg border border-line bg-raise px-3 py-2 text-[11px] leading-relaxed text-sub">
+              <p>题干：{(resolving.stem || '').slice(0, 120)}{(resolving.stem || '').length > 120 ? '…' : ''}</p>
+              {resolving.options && resolving.options.length > 0 && (
+                <p className="mt-1">
+                  {resolving.options.map((o) => `${o.key}. ${o.text}`).join('  ')}
+                </p>
+              )}
+              <p className="mt-1">
+                当前答案来源：{ANSWER_ORIGIN_LABELS[resolving.answer_origin] || resolving.answer_origin}
+                {resolving.ai_suggested_answer ? ` · AI 推测：${resolving.ai_suggested_answer}（非官方）` : ''}
+              </p>
+            </div>
+            <ErrorBar message={resolveError} />
+            <label className="block">
+              <span className="mb-1 block text-[12px] text-sub">核定答案 *</span>
+              <input
+                className="input w-full"
+                value={resolveAnswer}
+                onChange={(e) => setResolveAnswer(e.target.value)}
+                placeholder="如：A / ABC / 计算题答案文本"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[12px] text-sub">核定依据 *（记为 manual，写入修订审计）</span>
+              <textarea
+                className="input min-h-[70px] w-full"
+                placeholder="如：核对答案卷第 2 页第 3 题；或按评分标准推导"
+                value={resolveNote}
+                onChange={(e) => setResolveNote(e.target.value)}
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button className="btn" disabled={saving} onClick={() => setResolving(null)}>
+                取消
+              </button>
+              <button className="btn btn-primary" disabled={saving} onClick={confirmResolve}>
+                {saving ? '保存中…' : '确认核定'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* 通过：相似重复需 force + 理由 / 主观题无标答 */}
+      <Modal
+        open={approving !== null}
+        onClose={() => !saving && setApproving(null)}
+        title={approving ? `审核通过 · 第 ${approving.seq || '?'} 题（候选 #${approving.id}）` : '审核通过'}
+        width={620}
+      >
+        {approving && (
+          <div className="space-y-3">
+            {approveSimilar && approveSimilar.similar.length > 0 && (
+              <div className="space-y-2">
+                <div className="rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-[12px] text-warn">
+                  该题与已有题目/候选相似，确认不是重复题后填写理由可强制通过（force=true）。
+                </div>
+                <div className="max-h-48 space-y-2 overflow-auto rounded-lg border border-line p-2">
+                  {approveSimilar.similar.map((it) => (
+                    <div key={`${it.kind}-${it.id}`} className="text-[12px] leading-relaxed">
+                      <span className="chip mr-1">{it.origin || (it.kind === 'question' ? '题库' : '候选')}</span>
+                      <span className="text-sub">
+                        {it.source || `试卷 #${it.paper_id ?? '—'}`} · 相似度 {(it.similarity * 100).toFixed(1)}%
+                      </span>
+                      <p className="mt-0.5 text-ink">{it.stem}</p>
+                    </div>
+                  ))}
+                </div>
+                <label className="block">
+                  <span className="mb-1 block text-[12px] text-sub">忽略相似重复的理由 *</span>
+                  <textarea
+                    className="input min-h-[60px] w-full"
+                    value={approveReason}
+                    onChange={(e) => setApproveReason(e.target.value)}
+                  />
+                </label>
+                <ErrorBar message={approveError} />
+                <div className="flex justify-end gap-2">
+                  <button className="btn" disabled={saving} onClick={() => setApproving(null)}>
+                    取消
+                  </button>
+                  <button className="btn btn-primary" disabled={saving} onClick={confirmForceApprove}>
+                    {saving ? '提交中…' : '确认忽略相似并转正'}
+                  </button>
+                </div>
+              </div>
+            )}
+            {(!approveSimilar || approveSimilar.similar.length === 0) && (
+              <div className="space-y-3">
+                <p className="text-[12px] leading-relaxed text-sub">
+                  {approving.answer_origin !== 'official' && approving.answer_origin !== 'manual' ? (
+                    <>
+                      该题答案来源为「{ANSWER_ORIGIN_LABELS[approving.answer_origin] || approving.answer_origin}」，
+                      不能直接转正。请返回卡片先点「核定答案」；若为主观/编程/填空题且确无标准答案，可在此勾选并填写备注。
+                    </>
+                  ) : (
+                    '确认审核通过并转正为正式题目？'
+                  )}
+                </p>
+                {['subjective', 'code', 'fill'].includes(approving.question_type) &&
+                  approving.answer_origin !== 'official' &&
+                  approving.answer_origin !== 'manual' && (
+                    <div className="space-y-2">
+                      <label className="flex items-center gap-2 text-[12px]">
+                        <input
+                          type="checkbox"
+                          checked={approveNoAnswer}
+                          onChange={(e) => setApproveNoAnswer(e.target.checked)}
+                        />
+                        主观题无标准答案（显式确认，记为 manual）
+                      </label>
+                      <textarea
+                        className="input min-h-[60px] w-full"
+                        placeholder="备注 *：说明无标准答案的依据"
+                        value={approveNote}
+                        onChange={(e) => setApproveNote(e.target.value)}
+                      />
+                    </div>
+                  )}
+                <ErrorBar message={approveError} />
+                <div className="flex justify-end gap-2">
+                  <button className="btn" disabled={saving} onClick={() => setApproving(null)}>
+                    取消
+                  </button>
+                  {['subjective', 'code', 'fill'].includes(approving.question_type) &&
+                  approving.answer_origin !== 'official' &&
+                  approving.answer_origin !== 'manual' ? (
+                    <button
+                      className="btn btn-primary"
+                      disabled={saving || !approveNoAnswer}
+                      onClick={confirmNoAnswerApprove}
+                    >
+                      {saving ? '提交中…' : '确认无标答并通过'}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-primary"
+                      disabled={saving}
+                      onClick={() => doApprove(approving, {})}
+                    >
+                      {saving ? '提交中…' : '确认通过并转正'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* 相似题对比 */}
+      <Modal open={similarData !== null} onClose={() => setSimilarData(null)} title={`相似/重复题 · ${similarTitle}`} width={640}>
+        {similarData && (
+          <div className="space-y-3">
+            <p className="text-[12px] text-sub">
+              阈值：SimHash 汉明距离 ≤ {similarData.thresholds?.hamming ?? '—'} 且 3-gram Jaccard ≥ {similarData.thresholds?.jaccard ?? '—'}；
+              精确重复（归一化题干完全一致）不可转正。
+            </p>
+            {similarData.exact.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[12px] font-medium text-danger">精确重复（{similarData.exact.length}）</p>
+                {similarData.exact.map((it) => (
+                  <div key={`exact-${it.kind}-${it.id}`} className="rounded-lg border border-danger/40 bg-danger/5 p-2 text-[12px]">
+                    <span className="chip mr-1">{it.origin || it.kind}</span>
+                    <span className="text-sub">{it.source || `试卷 #${it.paper_id ?? '—'}`}</span>
+                    <p className="mt-1">{it.stem}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+            {similarData.similar.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[12px] font-medium text-warn">近似重复（{similarData.similar.length}）</p>
+                {similarData.similar.map((it) => (
+                  <div key={`sim-${it.kind}-${it.id}`} className="rounded-lg border border-warn/40 p-2 text-[12px]">
+                    <span className="chip mr-1">{it.origin || it.kind}</span>
+                    <span className="text-sub">
+                      {it.source || `试卷 #${it.paper_id ?? '—'}`} · 相似度 {(it.similarity * 100).toFixed(1)}% · 汉明 {it.hamming}
+                    </span>
+                    <p className="mt-1">{it.stem}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+            {similarData.exact.length === 0 && similarData.similar.length === 0 && (
+              <Empty text="未发现重复或相似题目" />
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* 溯源 */}
+      <Modal open={trace !== null} onClose={() => setTrace(null)} title={`来源溯源 · ${traceTitle}`} width={720}>
+        {trace && (
+          <div className="max-h-[70vh] space-y-3 overflow-auto pr-1 text-[12px]">
+            <div className="rounded-lg border border-line p-2.5">
+              <p className="font-medium">试卷 / 批次</p>
+              <p className="mt-1 text-sub">
+                {trace.paper ? `${trace.paper.title}（${trace.paper.year ?? '—'} · ${PAPER_KIND_LABELS[trace.paper.paper_kind as keyof typeof PAPER_KIND_LABELS] || trace.paper.paper_kind}）` : '—'}
+                {' · '}发布状态：{trace.paper?.publish_status === 'published' ? '已发布' : '试点中（未发布）'}
+              </p>
+              <p className="mt-0.5 text-sub">
+                来源：{trace.paper?.source_note || '—'}
+                {' · '}版权：{trace.paper ? COPYRIGHT_LABELS[trace.paper.copyright_status as keyof typeof COPYRIGHT_LABELS] || trace.paper.copyright_status : '—'}
+              </p>
+              {trace.batch && (
+                <p className="mt-0.5 text-sub">
+                  解析批次 #{trace.batch.batch_no} · 模型 {trace.batch.model_id || '默认'} · 提示词 {trace.batch.prompt_version} · {BATCH_PURPOSE_LABELS[trace.batch.purpose] || trace.batch.purpose}
+                </p>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="rounded-lg border border-line p-2.5">
+                <p className="font-medium">题面证据</p>
+                {trace.stem_evidence ? (
+                  <p className="mt-1 whitespace-pre-wrap text-sub">
+                    文件：{trace.stem_evidence.filename || `#${trace.stem_evidence.file_id}`} · 第 {trace.stem_evidence.page_no ?? '—'} 页
+                    <br />
+                    {trace.stem_evidence.raw_text ? `原文片段：${trace.stem_evidence.raw_text}` : '（缺少原文片段）'}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-sub">无题面证据</p>
+                )}
+              </div>
+              <div className={cx('rounded-lg border p-2.5', ORIGIN_TONE[trace.answer_evidence?.origin || 'missing'] || ORIGIN_TONE.missing)}>
+                <p className="font-medium">答案证据（{ANSWER_ORIGIN_LABELS[trace.answer_evidence?.origin || 'missing'] || trace.answer_evidence?.origin}）</p>
+                {trace.answer_evidence ? (
+                  <p className="mt-1 whitespace-pre-wrap text-[11px] opacity-90">
+                    答案：{trace.answer_evidence.answer || '—'}
+                    {trace.answer_evidence.suggested_answer ? ` · AI 推测：${trace.answer_evidence.suggested_answer}` : ''}
+                    <br />
+                    出处：{trace.answer_evidence.filename ? `${trace.answer_evidence.filename}（${trace.answer_evidence.role === 'answer' ? '答案卷' : '题目卷'}）` : '未标注文件'}
+                    {' · '}第 {trace.answer_evidence.page_no ?? '—'} 页
+                    {trace.answer_evidence.raw_text ? (
+                      <>
+                        <br />
+                        原文片段：{trace.answer_evidence.raw_text}
+                      </>
+                    ) : null}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[11px] opacity-90">无答案证据</p>
+                )}
+              </div>
+            </div>
+            {trace.snapshot?.raw_question && (
+              <details className="rounded-lg border border-line p-2.5">
+                <summary className="cursor-pointer font-medium">AI 原始输出快照（不可编辑，用于准确率统计）</summary>
+                <pre className="mt-2 overflow-auto whitespace-pre-wrap text-[11px] text-sub">
+                  {JSON.stringify(trace.snapshot.raw_question, null, 2)}
+                </pre>
+              </details>
+            )}
+            <div className="rounded-lg border border-line p-2.5">
+              <p className="font-medium">修订 / 审核时间线（只增不删）</p>
+              <div className="mt-1.5 space-y-1">
+                {trace.timeline.length === 0 && <p className="text-sub">暂无记录</p>}
+                {trace.timeline.map((t, i) => (
+                  <div key={i} className="text-[11px] leading-relaxed text-sub">
+                    <span className="text-ink">{REVISION_ACTION_LABELS[t.action] || t.action}</span>
+                    {' · '}{t.actor_name || '系统'}{' · '}{fmtTime(t.at)}
+                    {t.note ? ` · ${t.note}` : ''}
+                    {t.diff && <span> · {Object.keys(t.diff).join('、')}</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+            {trace.reviews && trace.reviews.length > 0 && (
+              <div className="rounded-lg border border-line p-2.5">
+                <p className="font-medium">抽样核验记录</p>
+                {trace.reviews.map((r) => (
+                  <p key={r.id as number} className="mt-1 text-[11px] text-sub">
+                    {r.sample_batch_no} · {r.status === 'done' ? '已核验' : '待核验'}
+                    {r.verdict ? ` · ${JSON.stringify(r.verdict)}` : ''}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* 抽样核验 */}
+      <Modal open={sampleOpen} onClose={() => !saving && setSampleOpen(false)} title="抽样核验" width={480}>
+        <div className="space-y-3">
+          <p className="text-[12px] leading-relaxed text-sub">
+            从当前生效批次已通过候选题中随机抽样，生成待核验记录，随后到「质量与核验」页按原文逐题判分（题干/选项/答案）。
+          </p>
+          <ErrorBar message={error} />
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-[12px]">
+              <input type="radio" checked={sampleMode === 'default'} onChange={() => setSampleMode('default')} />
+              默认抽样（每卷 10%、至少 5 题，可配置）
+            </label>
+            <label className="flex items-center gap-2 text-[12px]">
+              <input type="radio" checked={sampleMode === 'n'} onChange={() => setSampleMode('n')} />
+              指定数量
+              <input
+                className="input w-20"
+                inputMode="numeric"
+                value={sampleN}
+                onChange={(e) => setSampleN(e.target.value)}
+                disabled={sampleMode !== 'n'}
+              />
+            </label>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button className="btn" disabled={saving} onClick={() => setSampleOpen(false)}>取消</button>
+            <button className="btn btn-primary" disabled={saving} onClick={doSample}>
+              {saving ? '生成中…' : '生成抽样'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
     </div>
   )
 }

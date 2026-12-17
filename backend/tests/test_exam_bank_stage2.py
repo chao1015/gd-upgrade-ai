@@ -597,7 +597,9 @@ def test_answer_volume_match_and_conflict(monkeypatch):
         assert cand2["answer"] is None
         assert cand2["answer_origin"] == "missing"
         assert "答案匹配不确定" in cand2["review_flags"]
-        assert cand2["status"] == "needs_review"
+        # 阶段三起：与另一张卷当前批次候选精确重复 → 标记 duplicate（不可转正）
+        assert cand2["status"] == "duplicate"
+        assert "重复题" in cand2["review_flags"]
     finally:
         admin.__exit__(None, None, None)
 

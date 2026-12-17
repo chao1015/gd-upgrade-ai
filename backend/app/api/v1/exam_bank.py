@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from datetime import date, datetime, time, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -46,16 +47,21 @@ from app.models import (
     Question,
     QuestionCandidate,
     Subject,
+    SyllabusDocument,
 )
 from app.models.exam_bank import CandidateRevision
 from app.schemas.exam_bank import (
     AuditOut,
+    ApproveOut,
+    BatchApproveOut,
     BatchListOut,
     BatchOut,
+    CandidateApproveIn,
     CandidateDetailOut,
     CandidateListOut,
     CandidateOut,
     CandidateRejectIn,
+    CandidateResolveAnswerIn,
     CandidateUpdate,
     DeleteOut,
     FilesUploadOut,
@@ -68,11 +74,23 @@ from app.schemas.exam_bank import (
     ParseIn,
     ParseStartOut,
     ParseStatusOut,
+    PublishIn,
+    QualityReviewIn,
+    QualityReviewListOut,
+    QualityReviewOut,
+    RetrieveIn,
+    RetrieveItem,
+    RetrieveOut,
+    SampleIn,
+    SampleOut,
+    SimilarOut,
     StorageOut,
+    SyllabusListOut,
+    SyllabusOut,
     UploadResult,
 )
 from app.services import accounts, ai as ai_service, exam_audit, storage as storage_service
-from app.services import exam_parse
+from app.services import exam_dedupe, exam_parse, exam_review, exam_stats
 from app.services.exam_bank import (
     UploadValidationError,
     detect_file_kind,
@@ -1039,8 +1057,6 @@ def update_candidate(
         raise HTTPException(409, "该候选题已被新解析批次替代（只读保留），不可编辑")
     if cand.status == "rejected":
         raise HTTPException(409, "该候选题已忽略，不可再编辑")
-    if cand.status == "approved":
-        raise HTTPException(409, "已转正的候选题编辑同步将在阶段三提供")
     _ensure_not_parsing(db, cand.paper_id)
     data = payload.model_dump(exclude_unset=True)
     if not data:
@@ -1106,28 +1122,67 @@ def update_candidate(
 
     if not diff:
         return get_candidate(candidate_id, db)
+
+    # 已转正候选：同步更新对应正式题目（写 sync_question 审计）
+    synced_question: Question | None = None
+    if cand.status == "approved" and cand.approved_question_id:
+        q = db.get(Question, cand.approved_question_id)
+        if q is not None:
+            paper = db.get(ExamPaper, cand.paper_id)
+            subject = db.get(Subject, cand.subject_id or (paper.subject_id if paper else 0))
+            synced_question = q
+            if "stem" in diff:
+                q.stem = cand.stem
+                q.norm_hash, q.simhash = compute_question_hashes(cand.stem)
+                q.stem_hash = hashlib.sha256("".join(cand.stem.split()).encode("utf-8")).hexdigest()
+            if "options" in diff:
+                q.options = cand.options
+            if "analysis" in diff:
+                q.analysis = cand.analysis
+            if "question_type" in diff:
+                q.type = cand.question_type
+            if "difficulty" in diff:
+                q.difficulty = cand.difficulty or 3
+            if "score" in diff:
+                q.score = cand.score if cand.score is not None else 2.0
+            if "node_ids" in diff:
+                if cand.node_ids:
+                    valid_nodes = db.scalars(
+                        select(KnowledgeNode).where(
+                            KnowledgeNode.id.in_(cand.node_ids),
+                            KnowledgeNode.subject_id == (cand.subject_id or (paper.subject_id if paper else 0)),
+                        )
+                    ).all()
+                    q.nodes = list(valid_nodes)
+                else:
+                    q.nodes = []
+            if "seq" in diff or "section" in diff:
+                q.source = exam_review._source_label(paper, subject, cand.seq) if paper else q.source
+            diff["synced_question_id"] = q.id
+
     db.add(
         CandidateRevision(
             candidate_id=cand.id,
             paper_id=cand.paper_id,
             batch_id=cand.batch_id,
-            action="edit",
+            action="sync_question" if synced_question is not None else "edit",
             actor_id=actor_id,
             actor_name=actor_name,
             diff=diff,
-            note=None,
+            note="已转正候选题编辑同步正式题目" if synced_question is not None else None,
         )
     )
     db.commit()
     db.refresh(cand)
     exam_audit.log_event(
-        "candidate_edit",
+        "sync_question" if synced_question is not None else "candidate_edit",
         cand.paper_id,
         actor_id=actor_id,
         actor_name=actor_name,
         ip=_client_ip(request),
         candidate_id=cand.id,
-        fields=sorted(k for k in diff.keys() if k != "status"),
+        question_id=synced_question.id if synced_question is not None else None,
+        fields=sorted(k for k in diff.keys() if k not in ("status", "synced_question_id")),
     )
     return get_candidate(candidate_id, db)
 
@@ -1180,3 +1235,460 @@ def reject_candidate(
         reason=reason,
     )
     return get_candidate(candidate_id, db)
+
+
+# ===========================================================================
+# 阶段三：查重 / 核定答案 / 转正 / 发布 / 溯源 / 抽样核验 / 质量统计
+# ===========================================================================
+
+
+@router.get("/candidates/{candidate_id}/similar", response_model=SimilarOut)
+def candidate_similar(candidate_id: int, db: Session = Depends(get_db)) -> SimilarOut:
+    """与某候选重复（精确/近似）的题库题与其他试卷当前批次候选。"""
+    tenancy.require_admin()
+    cand = _get_candidate(db, candidate_id)
+    data = exam_dedupe.similar_for_candidate(db, cand)
+    return SimilarOut(**data)
+
+
+@router.post("/candidates/{candidate_id}/resolve-answer", response_model=CandidateDetailOut)
+def resolve_candidate_answer(
+    candidate_id: int,
+    payload: CandidateResolveAnswerIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> CandidateDetailOut:
+    """人工核定答案（→ answer_origin='manual'），必须填写核定依据 note。"""
+    tenancy.require_admin()
+    cand = _get_candidate(db, candidate_id)
+    _ensure_not_parsing(db, cand.paper_id)
+    actor_id, actor_name = _actor(request, db)
+    exam_review.resolve_answer(
+        db,
+        cand,
+        answer=payload.answer,
+        note=payload.note,
+        answer_file_id=payload.answer_file_id,
+        answer_page_no=payload.answer_page_no,
+        answer_raw_text=payload.answer_raw_text,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        ip=_client_ip(request),
+    )
+    return get_candidate(candidate_id, db)
+
+
+@router.post("/candidates/{candidate_id}/approve", response_model=ApproveOut)
+def approve_candidate_endpoint(
+    candidate_id: int,
+    request: Request,
+    payload: CandidateApproveIn | None = None,
+    db: Session = Depends(get_db),
+) -> ApproveOut:
+    """审核通过 → 转正为正式题目（pilot 卷写 is_active=False）。"""
+    tenancy.require_admin()
+    cand = _get_candidate(db, candidate_id)
+    _ensure_not_parsing(db, cand.paper_id)
+    body = payload or CandidateApproveIn()
+    actor_id, actor_name = _actor(request, db)
+    q, created = exam_review.approve_candidate(
+        db,
+        cand,
+        force=body.force,
+        reason=body.reason,
+        no_official_answer=body.no_official_answer,
+        note=body.note,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        ip=_client_ip(request),
+    )
+    return ApproveOut(
+        candidate_id=cand.id,
+        question_id=q.id,
+        created=created,
+        is_active=bool(q.is_active),
+        message="已转正（试卷为试点态，普通用户暂不可见）" if not q.is_active else "已转正",
+    )
+
+
+@router.post("/papers/{paper_id}/approve-clean", response_model=BatchApproveOut)
+def approve_clean_endpoint(
+    paper_id: int, request: Request, db: Session = Depends(get_db)
+) -> BatchApproveOut:
+    """批量通过当前生效批次中无 flag、非重复、答案完整的候选题。"""
+    tenancy.require_admin()
+    paper = _get_paper(db, paper_id)
+    _ensure_not_parsing(db, paper.id)
+    actor_id, actor_name = _actor(request, db)
+    result = exam_review.batch_approve_clean(
+        db, paper, actor_id=actor_id, actor_name=actor_name, ip=_client_ip(request)
+    )
+    return BatchApproveOut(**result)
+
+
+@router.post("/papers/{paper_id}/publish", response_model=PaperOut)
+def publish_paper_endpoint(
+    paper_id: int,
+    payload: PublishIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> PaperOut:
+    """发布整卷：pilot → published，并把该卷已转正题批量置 is_active=True。"""
+    tenancy.require_admin()
+    paper = _get_paper(db, paper_id)
+    actor_id, actor_name = _actor(request, db)
+    exam_review.publish_paper(
+        db, paper, confirm=payload.confirm, actor_id=actor_id, actor_name=actor_name, ip=_client_ip(request)
+    )
+    return _paper_out(db, paper, with_files=True)
+
+
+@router.post("/papers/{paper_id}/unpublish", response_model=PaperOut)
+def unpublish_paper_endpoint(
+    paper_id: int, request: Request, db: Session = Depends(get_db)
+) -> PaperOut:
+    """取消发布：published → pilot，转正题批量置 is_active=False（不删题、不回退审核）。"""
+    tenancy.require_admin()
+    paper = _get_paper(db, paper_id)
+    actor_id, actor_name = _actor(request, db)
+    exam_review.unpublish_paper(
+        db, paper, actor_id=actor_id, actor_name=actor_name, ip=_client_ip(request)
+    )
+    return _paper_out(db, paper, with_files=True)
+
+
+@router.get("/trace/candidate/{candidate_id}")
+def trace_candidate_endpoint(candidate_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    tenancy.require_admin()
+    cand = _get_candidate(db, candidate_id)
+    return exam_review.trace_of_candidate(db, cand)
+
+
+@router.get("/trace/question/{question_id}")
+def trace_question_endpoint(question_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    tenancy.require_admin()
+    return exam_review.trace_of_question(db, question_id)
+
+
+# ---------------- 抽样核验 ----------------
+
+
+@router.post("/papers/{paper_id}/sample", response_model=SampleOut)
+def sample_paper_endpoint(
+    paper_id: int,
+    payload: SampleIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> SampleOut:
+    tenancy.require_admin()
+    paper = _get_paper(db, paper_id)
+    actor_id, actor_name = _actor(request, db)
+    data = exam_review.create_sample(
+        db,
+        paper,
+        ratio=payload.ratio,
+        n=payload.n,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        ip=_client_ip(request),
+    )
+    return SampleOut(**data)
+
+
+@router.get("/quality/reviews", response_model=QualityReviewListOut)
+def list_quality_reviews(
+    status: str | None = Query(None),
+    paper_id: int | None = Query(None),
+    sample_batch_no: str | None = Query(None),
+    db: Session = Depends(get_db),
+) -> QualityReviewListOut:
+    tenancy.require_admin()
+    if status and status not in ("pending", "done"):
+        raise HTTPException(422, "status 仅支持 pending / done")
+    stmt = select(ParseQualityReview)
+    if status:
+        stmt = stmt.where(ParseQualityReview.status == status)
+    if paper_id:
+        stmt = stmt.where(ParseQualityReview.paper_id == paper_id)
+    if sample_batch_no:
+        stmt = stmt.where(ParseQualityReview.sample_batch_no == sample_batch_no)
+    rows = db.scalars(stmt.order_by(ParseQualityReview.id.desc()).limit(1000)).all()
+    items: list[QualityReviewOut] = []
+    for r in rows:
+        out = QualityReviewOut.model_validate(r)
+        cand = db.get(QuestionCandidate, r.candidate_id)
+        if cand:
+            out.candidate_stem = (cand.stem or "")[:200]
+            out.candidate_seq = cand.seq
+            out.candidate_question_type = cand.question_type
+        items.append(out)
+    return QualityReviewListOut(total=len(items), items=items)
+
+
+def _get_review(db: Session, review_id: int) -> ParseQualityReview:
+    review = db.get(ParseQualityReview, review_id)
+    if not review:
+        raise HTTPException(404, "抽样核验记录不存在")
+    return review
+
+
+@router.post("/quality/reviews/{review_id}", response_model=QualityReviewOut)
+def submit_quality_review_endpoint(
+    review_id: int,
+    payload: QualityReviewIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> QualityReviewOut:
+    tenancy.require_admin()
+    review = _get_review(db, review_id)
+    _ensure_not_parsing(db, review.paper_id)
+    actor_id, actor_name = _actor(request, db)
+    verdict = {"stem": payload.stem, "answer": payload.answer}
+    if payload.options is not None:
+        verdict["options"] = payload.options
+    exam_review.submit_quality_review(
+        db,
+        review,
+        verdict=verdict,
+        note=payload.note,
+        verifier_id=actor_id,
+        verifier_name=actor_name,
+        ip=_client_ip(request),
+    )
+    out = QualityReviewOut.model_validate(review)
+    cand = db.get(QuestionCandidate, review.candidate_id)
+    if cand:
+        out.candidate_stem = (cand.stem or "")[:200]
+        out.candidate_seq = cand.seq
+        out.candidate_question_type = cand.question_type
+    return out
+
+
+@router.get("/quality/stats")
+def quality_stats_endpoint(
+    subject_id: int | None = Query(None),
+    paper_id: int | None = Query(None),
+    paper_kind: str | None = Query(None),
+    model: str | None = Query(None),
+    prompt_version: str | None = Query(None),
+    batch_no: int | None = Query(None),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """AI 解析质量统计（双口径：修订率 + 抽样严格正确率/加权得分/题级全对率）。"""
+    tenancy.require_admin()
+    dt_from = datetime.combine(date_from, time.min, tzinfo=timezone.utc) if date_from else None
+    dt_to = datetime.combine(date_to, time.max, tzinfo=timezone.utc) if date_to else None
+    return exam_review.quality_stats(
+        db,
+        subject_id=subject_id,
+        paper_id=paper_id,
+        paper_kind=paper_kind,
+        model=model,
+        prompt_version=prompt_version,
+        batch_no=batch_no,
+        date_from=dt_from,
+        date_to=dt_to,
+    )
+
+
+# ===========================================================================
+# 阶段五：官方真题统计 / 检索 / 考纲
+# ===========================================================================
+
+
+def _stats_filters(
+    subject_id: int | None, year_from: int | None, year_to: int | None
+) -> dict[str, int | None]:
+    return {"subject_id": subject_id, "year_from": year_from, "year_to": year_to}
+
+
+@router.get("/stats/overview")
+def stats_overview_endpoint(
+    subject_id: int | None = Query(None),
+    year_from: int | None = Query(None, ge=1990, le=2100),
+    year_to: int | None = Query(None, ge=1990, le=2100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tenancy.require_admin()
+    return exam_stats.overview(db, **_stats_filters(subject_id, year_from, year_to))
+
+
+@router.get("/stats/nodes")
+def stats_nodes_endpoint(
+    subject_id: int | None = Query(None),
+    year_from: int | None = Query(None, ge=1990, le=2100),
+    year_to: int | None = Query(None, ge=1990, le=2100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tenancy.require_admin()
+    return exam_stats.nodes_stats(db, **_stats_filters(subject_id, year_from, year_to))
+
+
+@router.get("/stats/types")
+def stats_types_endpoint(
+    subject_id: int | None = Query(None),
+    year_from: int | None = Query(None, ge=1990, le=2100),
+    year_to: int | None = Query(None, ge=1990, le=2100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tenancy.require_admin()
+    return exam_stats.types_stats(db, **_stats_filters(subject_id, year_from, year_to))
+
+
+@router.get("/stats/difficulty")
+def stats_difficulty_endpoint(
+    subject_id: int | None = Query(None),
+    year_from: int | None = Query(None, ge=1990, le=2100),
+    year_to: int | None = Query(None, ge=1990, le=2100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tenancy.require_admin()
+    return exam_stats.difficulty_stats(db, **_stats_filters(subject_id, year_from, year_to))
+
+
+@router.get("/stats/trend")
+def stats_trend_endpoint(
+    subject_id: int | None = Query(None),
+    year_from: int | None = Query(None, ge=1990, le=2100),
+    year_to: int | None = Query(None, ge=1990, le=2100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tenancy.require_admin()
+    return exam_stats.trend_stats(db, **_stats_filters(subject_id, year_from, year_to))
+
+
+@router.get("/stats/sources")
+def stats_sources_endpoint(
+    subject_id: int | None = Query(None),
+    year_from: int | None = Query(None, ge=1990, le=2100),
+    year_to: int | None = Query(None, ge=1990, le=2100),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tenancy.require_admin()
+    return exam_stats.sources_stats(db, **_stats_filters(subject_id, year_from, year_to))
+
+
+@router.get("/stats/pilot")
+def stats_pilot_endpoint(
+    subject_id: int | None = Query(None), db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """试点卷统计单列（未发布，不计入官方真题统计）。"""
+    tenancy.require_admin()
+    return exam_stats.pilot_stats(db, subject_id=subject_id)
+
+
+@router.post("/retrieve", response_model=RetrieveOut)
+def retrieve_endpoint(payload: RetrieveIn, db: Session = Depends(get_db)) -> RetrieveOut:
+    """真题检索：默认只返回已发布试卷的启用题；include_pilot 仅管理员内部使用。"""
+    tenancy.require_admin()
+    if not db.get(Subject, payload.subject_id):
+        raise HTTPException(404, "科目不存在")
+    if payload.include_pilot:
+        # 试点结果单独标记，不混入普通检索
+        pass
+    items = exam_stats.retrieve(
+        db,
+        subject_id=payload.subject_id,
+        year_from=payload.year_from,
+        year_to=payload.year_to,
+        years=payload.years,
+        node_ids=payload.node_ids,
+        types=payload.types,
+        difficulty_min=payload.difficulty_min,
+        difficulty_max=payload.difficulty_max,
+        source_type=payload.source_type,
+        keyword=payload.keyword,
+        exclude_ids=payload.exclude_ids,
+        include_pilot=payload.include_pilot,
+        limit=payload.limit,
+    )
+    return RetrieveOut(total=len(items), items=[RetrieveItem(**it) for it in items])
+
+
+@router.post("/syllabus", response_model=SyllabusOut, status_code=201)
+async def create_syllabus(
+    request: Request,
+    subject_id: int = Form(...),
+    title: str = Form(...),
+    year: int | None = Form(None),
+    source_note: str | None = Form(None),
+    source_org: str | None = Form(None),
+    copyright_status: str = Form("unknown"),
+    rights_holder: str | None = Form(None),
+    license_note: str | None = Form(None),
+    file: UploadFile | None = File(None),
+    db: Session = Depends(get_db),
+) -> SyllabusOut:
+    """上传考试大纲（PDF/DOCX/TXT），尽力提取纯文本留档。"""
+    tenancy.require_admin()
+    if not db.get(Subject, subject_id):
+        raise HTTPException(404, "科目不存在")
+    title_clean = (title or "").strip()
+    if not title_clean:
+        raise HTTPException(422, "考纲标题不能为空")
+    if copyright_status not in ("public_domain", "authorized", "internal_use", "unknown", "restricted"):
+        raise HTTPException(422, "版权状态不合法")
+    if copyright_status == "authorized" and not (rights_holder or "").strip():
+        raise HTTPException(422, "版权状态为 authorized 时必须填写权利人 rights_holder")
+    doc = SyllabusDocument(
+        subject_id=subject_id,
+        year=year,
+        title=title_clean,
+        source_note=_opt(source_note),
+        source_org=_opt(source_org),
+        copyright_status=copyright_status,
+        rights_holder=_opt(rights_holder),
+        license_note=_opt(license_note),
+    )
+    actor_id, actor_name = _actor(request, db)
+    doc.created_by = actor_id
+    if file is not None and (file.filename or "").strip():
+        filename = sanitize_filename(file.filename)
+        data = await file.read(_max_file_bytes() + 1)
+        if len(data) > _max_file_bytes():
+            raise HTTPException(413, f"文件超过上限 {settings.exam_upload_max_mb} MB")
+        if not data:
+            raise HTTPException(400, "文件是空的")
+        ext = ext_of(filename)
+        key = f"syllabus/{uuid.uuid4().hex}{ext}"
+        backend = _get_storage_or_503()
+        try:
+            backend.save(key, data, file.content_type or "application/octet-stream")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(500, f"保存考纲文件失败：{exc}") from exc
+        doc.filename = filename
+        doc.storage_backend = backend.name
+        doc.storage_key = key
+        doc.mime = file.content_type
+        doc.size = len(data)
+        doc.sha256 = hashlib.sha256(data).hexdigest()
+        text = exam_stats.extract_syllabus_text(data, filename)
+        doc.content_md = text or None
+    db.add(doc)
+    db.commit()
+    db.refresh(doc)
+    exam_audit.log_event(
+        "syllabus_create",
+        None,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        ip=_client_ip(request),
+        syllabus_id=doc.id,
+        subject_id=subject_id,
+        title=title_clean,
+    )
+    return SyllabusOut.model_validate(doc)
+
+
+@router.get("/syllabus", response_model=SyllabusListOut)
+def list_syllabus(
+    subject_id: int | None = Query(None), db: Session = Depends(get_db)
+) -> SyllabusListOut:
+    tenancy.require_admin()
+    stmt = select(SyllabusDocument)
+    if subject_id:
+        stmt = stmt.where(SyllabusDocument.subject_id == subject_id)
+    rows = db.scalars(stmt.order_by(SyllabusDocument.id.desc()).limit(500)).all()
+    return SyllabusListOut(total=len(rows), items=[SyllabusOut.model_validate(r) for r in rows])

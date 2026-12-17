@@ -399,3 +399,187 @@ class CandidateRejectIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str | None = Field(default=None, max_length=500)
+
+
+# ---------------------------------------------------------------------------
+# 阶段三：核定答案 / 转正 / 发布 / 相似列表 / 抽样核验
+# ---------------------------------------------------------------------------
+
+
+class CandidateResolveAnswerIn(BaseModel):
+    """核定答案（→ answer_origin='manual'）：必须填写核定依据 note。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answer: str | None = Field(default=None, max_length=4000)
+    note: str = Field(min_length=1, max_length=2000)
+    answer_file_id: int | None = None
+    answer_page_no: int | None = Field(default=None, ge=1)
+    answer_raw_text: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("note")
+    @classmethod
+    def _note_no_blank(cls, v: str) -> str:
+        s = (v or "").strip()
+        if not s:
+            raise ValueError("核定依据不能为空")
+        return s
+
+
+class CandidateApproveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    force: bool = False
+    reason: str | None = Field(default=None, max_length=1000)
+    no_official_answer: bool = False
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ApproveOut(BaseModel):
+    candidate_id: int
+    question_id: int
+    created: bool
+    is_active: bool
+    message: str = "已转正"
+
+
+class BatchApproveOut(BaseModel):
+    paper_id: int
+    approved_count: int
+    skipped_count: int
+    question_ids: list[int] = Field(default_factory=list)
+    skipped: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class PublishIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+
+
+class SimilarOut(BaseModel):
+    candidate_id: int
+    exact: list[dict[str, Any]] = Field(default_factory=list)
+    similar: list[dict[str, Any]] = Field(default_factory=list)
+    thresholds: dict[str, Any] = Field(default_factory=dict)
+
+
+class SampleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ratio: float | None = Field(default=None, gt=0, le=1)
+    n: int | None = Field(default=None, ge=1, le=500)
+
+
+class SampleOut(BaseModel):
+    paper_id: int
+    sample_batch_no: str
+    total_approved: int
+    sampled: int
+    review_ids: list[int] = Field(default_factory=list)
+
+
+Verdict = Literal["correct", "partial", "wrong", "na"]
+
+
+class QualityReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stem: Verdict
+    options: Verdict | None = None
+    answer: Verdict
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class QualityReviewOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    paper_id: int
+    candidate_id: int
+    question_id: int | None = None
+    sample_batch_no: str
+    sampled_by: int | None = None
+    status: str = "pending"
+    verdict: dict[str, Any] | None = None
+    verifier_id: int | None = None
+    verified_at: datetime | None = None
+    created_at: datetime | None = None
+    candidate_stem: str | None = None
+    candidate_seq: str | None = None
+    candidate_question_type: str | None = None
+
+
+class QualityReviewListOut(BaseModel):
+    total: int
+    items: list[QualityReviewOut]
+
+
+# ---------------------------------------------------------------------------
+# 阶段五：检索 / 考纲
+# ---------------------------------------------------------------------------
+
+
+class RetrieveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject_id: int = Field(ge=1)
+    year_from: int | None = Field(default=None, ge=1990, le=2100)
+    year_to: int | None = Field(default=None, ge=1990, le=2100)
+    years: list[int] | None = None
+    node_ids: list[int] | None = None
+    types: list[str] | None = None
+    difficulty_min: int | None = Field(default=None, ge=1, le=5)
+    difficulty_max: int | None = Field(default=None, ge=1, le=5)
+    source_type: Literal["official", "mock", "ai_generated"] | None = None
+    keyword: str | None = Field(default=None, max_length=200)
+    exclude_ids: list[int] | None = None
+    include_pilot: bool = False
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class RetrieveItem(BaseModel):
+    question_id: int
+    stem: str
+    type: str
+    difficulty: int | None = None
+    score: float | None = None
+    source_year: int | None = None
+    source_type: str | None = None
+    node_ids: list[int] = Field(default_factory=list)
+    paper_id: int
+    publish_status: str
+
+
+class RetrieveOut(BaseModel):
+    total: int
+    items: list[RetrieveItem]
+
+
+class SyllabusOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    subject_id: int
+    year: int | None = None
+    title: str
+    filename: str | None = None
+    storage_backend: str = "local"
+    storage_key: str | None = None
+    mime: str | None = None
+    size: int = 0
+    sha256: str | None = None
+    source_note: str | None = None
+    source_org: str | None = None
+    copyright_status: str = "unknown"
+    rights_holder: str | None = None
+    license_note: str | None = None
+    content_md: str | None = None
+    created_by: int | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class SyllabusListOut(BaseModel):
+    total: int
+    items: list[SyllabusOut]

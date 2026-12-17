@@ -19,6 +19,8 @@ const NAV = [
   { to: '/review', label: '复习', icon: ICONS.repeat },
   { to: '/materials', label: '网盘资料', icon: ICONS.folder },
   { to: '/exam-bank', label: '真题资料库', icon: ICONS.shield, adminOnly: true },
+  { to: '/exam-bank/quality', label: '真题质量核验', icon: ICONS.target, adminOnly: true },
+  { to: '/exam-bank/stats', label: '真题分析', icon: ICONS.chart, adminOnly: true },
   { to: '/stats', label: '数据', icon: ICONS.chart },
   { to: '/settings', label: '设置', icon: ICONS.gear },
 ]

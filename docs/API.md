@@ -1,6 +1,6 @@
 # API 接口清单
 
-> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **157 个端点**，分 17 个模块（含真题资料库阶段一 11 个 + 阶段二 7 个）。
+> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **177 个端点**，分 18 个模块（含真题资料库 38 个，覆盖阶段一/二/三/五）。
 > 本地开发文档：`http://127.0.0.1:8000/docs`（FastAPI 自动生成 Swagger）。
 > 配套：[ARCHITECTURE.md](ARCHITECTURE.md)、[DATABASE.md](DATABASE.md)。
 
@@ -290,6 +290,28 @@
 | POST | `/exam-bank/candidates/{id}/reject` | 忽略候选题 | `{reason?}`；状态改 `rejected`（不删除、审计保留），重复忽略幂等；`superseded/approved` 409、解析运行中 409 |
 | GET | `/exam-bank/papers/{id}/audit` | 按卷审计时间线 | 返回 `{paper_id,total,events}`，事件含 `upload/upload_files/preview/download/update/archive/soft_delete` |
 | GET | `/exam-bank/storage` | 存储用量与配额 | `{backend,storage_usage_bytes,quota_bytes,quota_exceeded,paper_count,file_count}`；不返回服务器绝对路径 |
+| GET | `/exam-bank/candidates/{id}/similar` | 相似/重复题列表 | 返回 `{candidate_id, exact[], similar[], thresholds}`；精确重复（`norm_hash` 相同）与近似重复（SimHash 汉明 ≤阈值 且 3-gram Jaccard ≥阈值）分列，含来源试卷/页码/相似度 |
+| POST | `/exam-bank/candidates/{id}/resolve-answer` | 核定答案 | `{answer?, note*, answer_file_id?, answer_page_no?, answer_raw_text?}`；`answer_origin='manual'`，必须填核定依据；答案须在选项字母内；标注出处须在留档原文可查；写 `resolve_answer` 修订 |
+| POST | `/exam-bank/candidates/{id}/approve` | 审核通过 → 转正 | `{force?, reason?, no_official_answer?, note?}`；校验版权门槛（`unknown/restricted` 409 `copyright_blocked`）、当前生效批次、答案门槛（`inferred` 409 需先核定；`official` 须带齐出处且原文可查；无标答仅主观/编程/填空可显式勾选）、精确重复 409、近似重复 409 `similar_exists`（`force=true+reason` 才继续）；幂等；`is_active=(paper.publish_status=='published')`；返回 `{candidate_id,question_id,created,is_active}` |
+| POST | `/exam-bank/papers/{id}/approve-clean` | 批量通过干净题 | 仅当前批次 `pending`、无复核标记、非重复、`answer_origin∈{official,manual}` 且答案/题干完整的候选；返回 `{approved_count,skipped_count,question_ids,skipped[]}` |
+| POST | `/exam-bank/papers/{id}/publish` | 发布整卷 | `{confirm:true}`（未确认 422）；仅 `pilot`、未归档、版权允许且存在已通过题；同事务置 `publish_status='published'` 并把该卷转正题 `is_active=True`，逐题写 `publish` 修订与审计 |
+| POST | `/exam-bank/papers/{id}/unpublish` | 取消发布 | 置回 `pilot` 并批量 `is_active=False`（不删题、不回退审核状态）；写 `unpublish` 修订与审计 |
+| GET | `/exam-bank/trace/candidate/{id}` | 候选溯源 | `{paper,subject,batch,candidate,stem_evidence,answer_evidence,snapshot,timeline,reviews}`；题面/答案证据分列（文件、页码、原文片段、提取方式、sha256） |
+| GET | `/exam-bank/trace/question/{id}` | 题目溯源 | 同上 + `question`；非真题库来源题 404 |
+| POST | `/exam-bank/papers/{id}/sample` | 发起抽样核验 | `{ratio?, n?}`（默认 `max(5, 10%)`）；仅当前批次已通过候选；生成 `sample_batch_no` 与 `parse_quality_reviews(status=pending)`，候选 `verify_status='sampled'` |
+| GET | `/exam-bank/quality/reviews` | 抽样核验列表 | 筛选 `status=pending/done, paper_id, sample_batch_no` |
+| POST | `/exam-bank/quality/reviews/{id}` | 提交核验结论 | `{stem*, options?, answer*, note?}`，取值 `correct/partial/wrong/na`（`options=na` 仅无选项题允许，`stem/answer` 不可 na）；提交后 `status='done'` 不可改，候选 `verify_status='verified'` |
+| GET | `/exam-bank/quality/stats` | AI 解析质量统计（双口径） | 筛选 `subject_id,paper_id,paper_kind,model,prompt_version,batch_no,date_from,date_to`；返回汇总、`revision`（修订率+Wilson/准确率，AI 有输出/被改/缺失）、`sampling`（分字段 `counts`/`strict_accuracy`+Wilson/`weighted_score` 仅 `{n,score}` 无区间/`all_correct_rate`+Wilson）、`groups{papers,batches,models,prompt_versions,months}`、`confidence`（校准）、`flags`、`definitions` |
+| GET | `/exam-bank/stats/overview` | 官方真题总览 | 官方口径题量/总分/平均难度/覆盖年份 + `definitions`；筛选 `subject_id,year_from,year_to` |
+| GET | `/exam-bank/stats/nodes` | 考点频率 | 3 级知识点次数/分值/占比 + 章节/模块聚合（按题去重）；口径说明见 `definition` |
+| GET | `/exam-bank/stats/types` | 题型分布 | `type × 年份` 题量与分值 |
+| GET | `/exam-bank/stats/difficulty` | 难度分布 | 1–5 级题量与占比、年份趋势 |
+| GET | `/exam-bank/stats/trend` | 年份趋势 | 每年题量/总分/题型构成 |
+| GET | `/exam-bank/stats/sources` | 来源对比 | 官方/模拟/AI 生成/存量未标注 4 组各自独立计算，不并入官方口径 |
+| GET | `/exam-bank/stats/pilot` | 试点数据单列 | `caliber='pilot_not_counted'`，标注未发布不计入官方统计；按卷列出已审通过/已转正数 |
+| POST | `/exam-bank/retrieve` | 真题检索 | `{subject_id*, year_from?, year_to?, years?, node_ids?, types?, difficulty_min?, difficulty_max?, source_type?, keyword?, exclude_ids?, include_pilot?(默认 false), limit≤100}`；默认仅返回 `is_active=1` 且所属卷 `publish_status='published'`、未归档未软删；`include_pilot=true` 返回试点并标记 `publish_status='pilot'` |
+| POST | `/exam-bank/syllabus` | 上传考纲 | multipart：`subject_id*, title*, year?, source_note?, source_org?, copyright_status?, rights_holder?, license_note?, file?`；PDF/DOCX/TXT 尽力提取纯文本存 `content_md`；`authorized` 时 `rights_holder` 必填（422） |
+| GET | `/exam-bank/syllabus` | 考纲列表 | 可选 `subject_id` |
 
 **上传与配额约定（阶段一）**
 
@@ -297,7 +319,7 @@
 - 同一试卷内 `sha256` 重复（含同一次上传的多份相同文件）返回 409；与**其他试卷**的文件 sha256 相同不拦截，在 `warnings` 中提示。
 - 文件落盘经存储抽象层 `services/storage.py`：`storage_backend` 默认 `local`（根目录 `UPLOAD_DIR`，文件 600、目录 700）；`s3` 为预留骨架（未装 `boto3` 时明确报 503，不影响 local）。对象存储密钥只读 `.env`，不入库、不下发前端。
 - 全部 HTTP 写入（上传/编辑/归档/软删）与文件读取（预览/下载）写应用审计日志 `data/logs/exam_bank_audit.jsonl`（JSON Lines，只追加；`GET /papers/{id}/audit` 逐行读取）。
-- 试卷 `publish_status` 默认 `pilot`；阶段二仍无发布接口，`pilot` 卷后续转正题写入 `is_active=False`，普通用户不可见。
+- 试卷 `publish_status` 默认 `pilot`；阶段三起可通过 `POST /papers/{id}/publish` 发布（`pilot` 卷转正题写 `is_active=False`，普通用户不可见）。
 
 **解析与候选约定（阶段二）**
 
@@ -309,7 +331,15 @@
 - 重解析：旧生效批次中非 `approved` 候选 → `superseded`（只读，`superseded_by_batch_id` 指向新批次，写 `supersede` 修订），旧快照/原文/人工编辑/审计保持原样；已 `approved` 候选与已转正题目不撤销、不改动。
 - 解析运行期间（同卷存在 `queued/running` 批次）该卷候选编辑/忽略返回 409 冻结；批次失败后自动解冻。
 - 审计：解析触发、候选编辑、候选忽略另写 `exam_bank_audit.jsonl`（动作 `parse_start/candidate_edit/candidate_reject`）；每次候选编辑/忽略/解析写入 `candidate_revisions`（只增、无删除接口）。
-- 候选永不自动进入 `questions`：本阶段无 approve/转正/发布接口，阶段三接入查重、答案核定、转正与溯源后才会写正式题库。
+- 候选永不自动进入 `questions`：只有管理员 `POST /candidates/{id}/approve`（或 `approve-clean`）通过后才转正，写 `candidate_revisions(action='approve')` 与审计；转正题 `is_active` 由试卷 `publish_status` 决定（`pilot` 卷为 `False`）。
+
+**查重/转正/发布/质量/统计约定（阶段三 + 阶段五）**
+
+- 查重：解析入库后自动打标（精确 → `duplicate` + `重复题`；近似 → `similarity_score` + `疑似重复`）；转正时强制再查一次。近似重复需 `force=true` + 非空 `reason`，记入 `dup_override_reason` 与 `approve` 修订 diff。
+- 转正门槛：`copyright_status ∈ {public_domain, authorized, internal_use}`；答案来源必须为 `official`/`manual`（`inferred` 拒绝，提示先核定）；`official` 答案必须带齐 `answer_file_id/answer_page_no/answer_raw_text` 且原文可查；主观/编程/填空无标答需显式 `no_official_answer=true` + `note`。
+- 发布/取消发布：以卷为单位；发布批量置 `is_active=True`（曾在题库手工停用的题会被重新启用，界面已提示），取消发布批量置 `False` 且不回退审核状态；归档/软删/版权受限/解析中均阻止发布。
+- 质量统计口径：严格正确率与题级全对率是二项比例（Wilson 95%，样本 <30 标注仅供参考）；加权得分 `(correct+0.5×partial)/denom` 只报点估计 `{n,score}`，**不配区间**、不与严格正确率混算；修订率只统计 AI 有输出的题，缺失单列。
+- 官方统计口径（`official_stats_query`）：`questions.paper_id` 非空、`source_type='official'`、`is_active=1`、`owner_id IS NULL`、试卷 `paper_kind='official'` + `publish_status='published'` + 未归档未软删 + 版权允许、且存在 `approved` 候选（`answer_origin ∈ {official, manual}`）；试点卷、mock/ai_generated 卷、存量未标注题、`inferred` 全部排除。
 
 ## 18. 接口核对方法
 

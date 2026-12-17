@@ -144,6 +144,9 @@ class QuestionPublic(ORMModel):
 class QuestionOut(ORMModel, QuestionBase):
     id: int
     is_active: bool = True
+    source_type: str | None = None
+    paper_id: int | None = None
+    source_year: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

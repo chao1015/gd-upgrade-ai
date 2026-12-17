@@ -271,8 +271,7 @@ export default function ExamBank() {
     }
   }
 
-  const remove = async (p: ExamPaper) => {
-    if (
+  const remove = async (p: ExamPaper) => {    if (
       !window.confirm(
         `确定删除「${p.title}」吗？仅零候选、零批次、零审计记录的干净卷允许删除；删除为软删除，文件与记录仍保留在库中。`,
       )
@@ -300,6 +299,42 @@ export default function ExamBank() {
     }
   }
 
+  const publish = async (p: ExamPaper) => {
+    if (
+      !window.confirm(
+        `确定发布「${p.title}」吗？发布后该卷已转正题目将立即对普通用户可见并进入官方真题统计/检索；若曾在题库手工停用某题，重新发布整卷会再次启用。`,
+      )
+    )
+      return
+    setError('')
+    setMsg('')
+    try {
+      await examBankApi.publishPaper(p.id, true)
+      setMsg(`已发布「${p.title}」，该卷已转正题目对普通用户可见`)
+      await refreshAll()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const unpublish = async (p: ExamPaper) => {
+    if (
+      !window.confirm(
+        `确定取消发布「${p.title}」吗？该卷将回到试点态，已转正题目全部下架（不删题、不回退审核记录），并退出统计与检索。`,
+      )
+    )
+      return
+    setError('')
+    setMsg('')
+    try {
+      await examBankApi.unpublishPaper(p.id)
+      setMsg(`已取消发布「${p.title}」，回到试点态`)
+      await refreshAll()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
   if (isAdmin === null) return <Loader />
 
   if (!isAdmin) {
@@ -319,10 +354,18 @@ export default function ExamBank() {
         title="真题资料库"
         desc="管理员上传历年真题（题目卷 / 答案卷），记录来源与版权；默认试点态不向普通用户开放"
         right={
-          <button className="btn btn-primary" onClick={openUpload}>
-            <Icon d={ICONS.plus} className="h-3.5 w-3.5" />
-            上传试卷
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn" onClick={() => navigate('/exam-bank/quality')}>
+              质量与核验
+            </button>
+            <button className="btn" onClick={() => navigate('/exam-bank/stats')}>
+              真题分析
+            </button>
+            <button className="btn btn-primary" onClick={openUpload}>
+              <Icon d={ICONS.plus} className="h-3.5 w-3.5" />
+              上传试卷
+            </button>
+          </div>
         }
       />
 
@@ -463,6 +506,21 @@ export default function ExamBank() {
                   <Icon d={ICONS.edit} className="mr-1 inline h-3.5 w-3.5" />
                   审核工作台
                 </button>
+                {p.publish_status === 'pilot' && p.status !== 'archived' ? (
+                  <button
+                    className="btn-ghost rounded px-2 py-1 text-[12px] text-ok hover:bg-raise"
+                    onClick={() => publish(p)}
+                  >
+                    发布
+                  </button>
+                ) : p.publish_status === 'published' ? (
+                  <button
+                    className="btn-ghost rounded px-2 py-1 text-[12px] text-warn hover:bg-raise"
+                    onClick={() => unpublish(p)}
+                  >
+                    取消发布
+                  </button>
+                ) : null}
                 <button
                   className="btn-ghost rounded px-2 py-1 text-[12px] text-sub hover:bg-raise hover:text-ink"
                   onClick={() => openAudit(p)}

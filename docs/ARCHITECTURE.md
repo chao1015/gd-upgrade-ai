@@ -176,3 +176,11 @@
 - 容器：`zb2027-app-1`，镜像 `zb2027-app:local`；仅绑定回环 8000，公网不可直连。
 - 备份：cron 每天 03:30 执行 `deploy/backup.sh`，快照保留 30 天。
 - 详细部署/更新/回滚/备份步骤见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+
+
+## 历年真题资料库模块（阶段一–阶段五）
+
+- 后端服务：`services/exam_dedupe.py`（两级查重与候选打标）、`services/exam_review.py`（核定答案/转正/批量通过/发布取消发布/溯源/抽样/双口径质量统计）、`services/exam_stats.py`（`official_stats_query` 官方口径、考点/题型/难度/趋势/来源对比/试点单列、`retrieve`、考纲文本提取）、`services/exam_parse.py` 在解析落库后调用查重打标。
+- 接口：`api/v1/exam_bank.py`（38 个端点，前缀 `/api/exam-bank`，全部管理员）；`api/v1/questions.py` 增加可选 `source_type/source_year/paper_id` 过滤（向后兼容）。
+- 前端：`/exam-bank` 资料库（发布/取消发布）、`/exam-bank/papers/:id/review` 审核工作台（核定答案/通过/相似对比/溯源/批量通过/抽样）、`/exam-bank/quality` 质量与核验、`/exam-bank/stats` 真题分析。
+- 数据流：上传 → 提取原文（只增）→ AI 拆题候选（待审池，永不自动入库）→ 查重打标 → 人工审核/核定 → 转正 `questions`（`is_active` 跟随试卷发布状态，默认 `pilot` 不可见）→ 发布可见 → 官方统计/检索；全程 `candidate_revisions` 与 `exam_bank_audit.jsonl` 审计，无硬删除接口。
