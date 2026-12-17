@@ -11,7 +11,8 @@
 - 兼容 `reasoning_content`：`_call_openai_compatible` 在 `message.content` 为空时回退读取 `message.reasoning_content`，仍为空才报「AI 返回内容为空」
 - 思考快慢档位（`off/fast/standard/deep`）：新增 `ModelSpec.thinking_level`、`_apply_thinking_payload`、`_thinking_level_for`。智谱 GLM-5.3/5.4 强制思考，映射 `reasoning_effort` 为 low/high/max；其余 GLM 与 DeepSeek 用 `thinking.type` 开关；其他厂商不发送未知字段
 - 设置页与接口：`PUT /ai/settings` 新增 `thinking_level`（全局默认）与 `model_thinking_levels`（按模型覆盖），存 `app_config.ai`（不新增表/列）；`GET /ai/models` 返回两字段与 `runtime_overrides`；非管理员 403，非法档位 / 不在清单中的模型返回 400；设置页模型表新增「思考快慢」下拉（跟随全局/关闭/快速/标准/深度）+ 全局下拉
-- 预设与线上配置：`ai_custom.py` 智谱预设模型改为 `glm-5.3-flashx`；线上两个智谱自定义模型（`user-glm`、`user-glm-2`）模型名改为 `glm-5.3-flashx`，全局思考快慢设 `fast`（密钥不动）
+- 预设与线上配置：`ai_custom.py` 智谱预设模型改为 `glm-5.3-flash`（原 `glm-4-flash`）；线上两个智谱自定义模型保持 `glm-5.3-flash`，全局思考快慢设 `fast`（模型级同为 `fast`），实际请求发送 `reasoning_effort=low`（密钥不动）。实测 `glm-5.3-flashx` 在该账号返回 429「余额不足或无可用资源包」，暂未采用；充值后可在设置里改用 FlashX（官方 200 tokens/s）
+- 上线验证：`user-glm` → `glm-5.3-flash` 以 `fast` 档调用成功，`latency_ms=833`、返回 `OK`、无降级（升级前同模型成功 14.9–50.2 秒、并有 32–47 秒空内容失败）
 - 测试：后端新增 5 用例共 **139 passed**；前端 `typecheck + build` 通过（产物 `index-C89yajWx.js` / `index-BSl5n9eP.css`）
 
 ---
