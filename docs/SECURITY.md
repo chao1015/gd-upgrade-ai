@@ -51,12 +51,13 @@
 
 ### 1.3 已核对的关键边界
 
-- 未登录访问任何业务 `/api/*` → 401（除 `PUBLIC_PATHS`：`/api/health`、`/api/auth/status`、`/api/auth/login`、`/api/auth/register`；`/api/admin/*` 独立校验）。
+- 未登录访问任何业务 `/api/*` → 401（除 `PUBLIC_PATHS`：`/api/health`、`/api/auth/status`、`/api/auth/login`、`/api/auth/register`、`/api/auth/switch`、`/api/auth/forget`；后两个只操作本机签名 Cookie `zb_accounts`，不返回业务数据；`/api/admin/*` 独立校验）。
 - 普通账号修改全局判分策略、AI 设置 → 403（测试覆盖）。
 - 用户管理：`GET /api/auth/users`、`POST /api/auth/users/{id}/reset-password` 仅业务管理员可用（`require_admin()`，普通账号 403、未登录 401）；响应只含账号资料与时间，不含 `pwd_hash`/`salt`；密码只存 PBKDF2 加盐哈希，任何人（含管理员、数据库持有者）都无法还原明文，只能重置；管理员不能通过该接口改自己密码（400）；被重置账号的旧会话票据立即失效（`test_tenancy.py::test_user_list_and_reset_password_admin_only` 覆盖）。
 - 普通账号修改/删除管理员全局题、他人私有题 → 403 或 404（测试 `test_cross_user_write_is_forbidden` 覆盖）。
 - 普通账号不能改/删管理员全局 AI 模型，不能探活/使用他人私有模型 → 403/404（测试覆盖）。
 - 复习资料（网盘链接）：所有登录账号可读上架资料，新增/修改/删除仅业务管理员（`require_admin()`，普通账号 403、未登录 401）；链接仅接受 `http://` 或 `https://` 开头（`javascript:` 等协议 422）；普通账号即使传 `include_inactive=true` 也看不到下架资料；响应不含 `owner_id`/`user_id`（`test_tenancy.py::test_materials_admin_write_users_read_only` 覆盖）。
+- 本机账号免密切换：`zb_accounts` Cookie 仅存本机登录过的账号票据（列表上限 5 个），由 `SECRET_KEY` 做 HMAC-SHA256 签名，`HttpOnly`、`SameSite=Lax`、`Secure`（HTTPS），前端 JS 读不到票据；`POST /api/auth/switch` 只接受列表内且仍能通过 `verify_token` 的票据（有效期 30 天、改密/被重置/停用即失效并自动剔除），不验密码但也不能凭空切到未在本机登录过的账号；伪造 Cookie 一律 401；退出登录只清当前会话，移除本机账号走 `POST /api/auth/forget`（`test_tenancy.py::test_account_switch_ring_flow` 覆盖）。
 - 原缺口（2026-12-16 已修复并上线）：备份接口缺少 `require_admin()`；普通账号可向全局词书加词（见 §4.2 / §4.3）。
 
 ---
@@ -244,7 +245,8 @@ normal GET /api/system/backups/not-exists.db -> 404（说明没有 403 管理员
 | 账号格式/密码强度 | 用户名 `[A-Za-z0-9_.-]{2,32}`；密码至少 8 位（无复杂度要求） |
 | 会话票据 | `uid.expires.HMAC(secret_key:pwd_hash, "uid.expires")`；有效期 30 天；改密后所有旧票自动失效 |
 | 管理员票据 | 独立 HMAC（key 含 `admin:` 前缀与管理员密码哈希，与普通票据不通用）；有效期 7 天；改密失效 |
-| Cookie 安全属性 | `HttpOnly`、`SameSite=Lax`、`Path=/`、`Secure`（当 `X-Forwarded-Proto: https`，线上 Nginx 已设置） |
+| Cookie 安全属性 | `HttpOnly`、`SameSite=Lax`、`Path=/`、`Secure`（当 `X-Forwarded-Proto: https`，线上 Nginx 已设置）；`zb_session` / `zb_admin` / `zb_accounts` 均适用 |
+| 本机账号切换 | `zb_accounts` = HMAC 签名的本机已登录账号票据列表（最多 5 个，30 天）；切换仅接受列表内仍有效票据，改密/被重置/停用即时失效；`forget` 可移除；前端 JS 不接触任何票据 |
 | CSRF | 依赖 `SameSite=Lax` + 仅 JSON 正文（跨站表单无法直接发 `application/json`）+ CORS 仅允许 localhost 开发源；无独立 CSRF Token（对当前同源 SPA 可接受） |
 | 登录锁定 | 8 次失败锁 5 分钟（应用层）+ Nginx 20r/m（见 §7） |
 | 首个账号 | 第一个注册账号自动成为业务管理员（`users_count == 0`） |
@@ -254,7 +256,7 @@ normal GET /api/system/backups/not-exists.db -> 404（说明没有 403 管理员
 
 1. **自助注册开放**：无邮箱/短信验证、无邀请码、无限流、无验证码；垃圾账号无法被管理员在界面禁用（`is_active` 字段存在但无管理界面）。
 2. **首个注册者自动成为管理员**：全新部署且公网可达时存在被抢注风险。当前线上已有管理员（`users=3`），此风险已过窗口；新部署时应先通过内网/本机完成首个注册，或改为脚本创建管理员。
-3. **退出登录不做服务端吊销**：仅删除 Cookie；若票被窃取，在 30 天有效期内仍可用（改密可使其全部失效）。没有"设备管理/踢下线/强制登出"功能。
+3. **退出登录不做服务端吊销**：仅删除当前会话 Cookie；若票被窃取，在 30 天有效期内仍可用（改密可使其全部失效）。为支持免密切换，退出后本机仍保留 `zb_accounts` 账号列表（HttpOnly 签名 Cookie，最多 5 个账号），持有该 Cookie 的人可在这些账号间直接切换；共用设备请在登录页点右侧 × 移除不再使用的账号。没有"设备管理/踢下线/强制登出"功能。
 4. **无自助找回密码**：忘记密码需管理员/服务器脚本重置（`accounts.set_password` 有服务函数，但无对外重置接口）。
 5. 密码无复杂度策略、无 2FA（当前为个人/小规模使用，可接受）。
 6. 旧 PIN 兼容路径保留（`/api/auth/pin`、旧 PIN 票=管理员），建议在确认无旧客户端后移除。

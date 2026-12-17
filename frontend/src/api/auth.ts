@@ -12,6 +12,8 @@ export interface AuthStatus {
   enabled: boolean
   authed: boolean
   user: AuthUser | null
+  /** 本机登录过、可免密切换的账号（最近登录在前） */
+  accounts: AuthUser[]
   has_users: boolean
   pin_min_len: number
 }
@@ -41,6 +43,9 @@ export const authApi = {
   login: (username: string, password: string) =>
     api.post<{ ok: boolean; mode: string; user: AuthUser }>('/auth/login', { username, password }),
   logout: () => api.post<{ ok: boolean }>('/auth/logout'),
+  switchAccount: (user_id: number) =>
+    api.post<{ ok: boolean; user: AuthUser }>('/auth/switch', { user_id }),
+  forgetAccount: (user_id: number) => api.post<{ ok: boolean }>('/auth/forget', { user_id }),
   changePassword: (current_password: string, new_password: string) =>
     api.post<{ ok: boolean }>('/auth/password', { current_password, new_password }),
 }

@@ -1,6 +1,6 @@
 # API 接口清单
 
-> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **137 个端点**，分 16 个模块。
+> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **139 个端点**，分 16 个模块。
 > 本地开发文档：`http://127.0.0.1:8000/docs`（FastAPI 自动生成 Swagger）。
 > 配套：[ARCHITECTURE.md](ARCHITECTURE.md)、[DATABASE.md](DATABASE.md)。
 
@@ -10,7 +10,7 @@
 
 - **协议**：HTTP JSON；请求头 `Content-Type: application/json`（上传接口为 `multipart/form-data`）。
 - **鉴权**：除白名单外，所有 `/api/*` 需要登录 Cookie `zb_session`。未登录返回 `401 {"detail":"请先登录"}`。
-  - 白名单：`/api/health`、`/api/auth/status`、`/api/auth/login`、`/api/auth/register`。
+  - 白名单：`/api/health`、`/api/auth/status`、`/api/auth/login`、`/api/auth/register`、`/api/auth/switch`、`/api/auth/forget`（后两个只认本机已签名的 `zb_accounts` Cookie，不泄露任何业务数据）。
   - `/api/admin/*` 用独立 Cookie `zb_admin` 校验（管理后台）。
 - **多租户**：普通账号自动只访问自己的个人数据 + 管理员全局内容；管理员看全部（无需在接口传 user id）。
 - **错误**：`4xx` 时响应体 `{"detail": "..."}`，前端 `client.ts` 统一解析成中文提示。
@@ -18,16 +18,18 @@
 
 ---
 
-## 1. 认证与账号 `/api/auth`（10）
+## 1. 认证与账号 `/api/auth`（12）
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/auth/status` | 获取当前登录态：`{mode,enabled,authed,user,has_users,pin_min_len}`；前端门禁据此渲染 |
+| GET | `/auth/status` | 获取当前登录态：`{mode,enabled,authed,user,accounts,has_users,pin_min_len}`；`accounts` 为本机登录过、可免密切换的账号列表（仅有效票据，最近登录在前）；前端门禁据此渲染 |
 | POST | `/auth/register` | 注册；首个账号自动成为管理员。body `{username,password,nickname?}` |
 | POST | `/auth/login` | 登录。body `{username,password}`；兼容旧 `{pin}` |
-| POST | `/auth/logout` | 退出（清除 `zb_session` / `zb_admin` Cookie） |
+| POST | `/auth/logout` | 退出当前会话（清除 `zb_session` / 旧 PIN Cookie）；本机账号列表 `zb_accounts` 保留，可在登录页一键切回或单独移除 |
+| POST | `/auth/switch` | 切换本机已登录过的账号 `{user_id}`：校验 `zb_accounts` 中该账号的票据仍有效（未过期/未改密/未停用）后换发 `zb_session`，无需密码；失效返回 401，且公开白名单内（登录页可直接切回） |
+| POST | `/auth/forget` | 从本机账号列表移除指定账号 `{user_id}`（清除其 `zb_accounts` 项；移除当前账号时同时退出登录） |
 | GET | `/auth/me` | 当前用户信息 `{id,username,nickname,role}` |
-| POST | `/auth/password` | 修改密码 `{current_password,new_password}`；改后旧票失效 |
+| POST | `/auth/password` | 修改密码 `{current_password,new_password}`；改后旧票失效，并自动刷新本机账号列表里的该账号票据 |
 | POST | `/auth/pin` | 【兼容】设置/修改旧 PIN |
 | DELETE | `/auth/pin` | 【兼容】关闭旧 PIN |
 | GET | `/auth/users` | 【仅管理员】注册账号列表 `{users:[{id,username,nickname,role,is_active,created_at,last_login_at}],total}`；绝不含密码/哈希/盐；普通账号 403 |

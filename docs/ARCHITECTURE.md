@@ -56,7 +56,7 @@
 │   │   ├── services/              # 业务逻辑（AI、判分、复习、规划、账号、备份…）
 │   │   └── utils/                 # code_runner（gcc 判分）/ question_import
 │   ├── scripts/                   # 运维脚本（set_admin / 导入题库 / 重置 PIN / 造演示数据）
-│   ├── tests/                     # pytest 测试（11 个测试文件，92 个用例）
+│   ├── tests/                     # pytest 测试（11 个测试文件，93 个用例）
 │   ├── data/                      # 运行时数据（app.db、backups、uploads；不入库）
 │   └── logs/                      # 运行日志（不入库）
 │

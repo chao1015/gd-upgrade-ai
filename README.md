@@ -13,7 +13,7 @@
 | **[docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md)** | **AI Agent 接手工作流（11 步）、红线、禁止事项、交付清单** | 所有接手者先读 |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | 架构、技术栈、目录结构、前后端与数据库关系、请求链路、多租户设计 | 所有接手者必读 |
 | **[docs/DATABASE.md](docs/DATABASE.md)** | 33 张表结构、数据关系、归属模型、迁移机制、备份恢复 | 改数据层前必读 |
-| **[docs/API.md](docs/API.md)** | 137 个接口的路径、方法、用途、鉴权约定 | 改前后端接口时查阅 |
+| **[docs/API.md](docs/API.md)** | 139 个接口的路径、方法、用途、鉴权约定 | 改前后端接口时查阅 |
 | **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** | Docker 配置、服务器部署/更新/回滚、环境变量、自动备份与恢复演练、证书 | 运维与上线 |
 | **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** | 本地开发、测试、编码约定、已实现/未实现功能、已知问题 | 日常开发 |
 | **[docs/TESTING.md](docs/TESTING.md)** | 测试框架、命令、覆盖范围、未覆盖清单、提交前检查清单 | 改代码前后 |

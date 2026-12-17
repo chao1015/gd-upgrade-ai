@@ -19,6 +19,7 @@ from app.services import access_stats, accounts, backup
 # /api/admin/* 单独由 admin 路由校验管理员票据（与 PIN 相互独立）。
 PUBLIC_PATHS = {
     "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/register",
+    "/api/auth/switch", "/api/auth/forget",
 }
 ADMIN_PREFIX = "/api/admin/"
 

@@ -44,6 +44,28 @@ def _set_account_cookie(response: Response, request: Request, token: str) -> Non
     )
 
 
+def _set_ring_cookie(response: Response, request: Request, tokens: list[str]) -> None:
+    value = accounts.encode_ring(tokens)
+    if not value:
+        response.delete_cookie(accounts.RING_COOKIE_NAME, path="/")
+        return
+    response.set_cookie(
+        key=accounts.RING_COOKIE_NAME,
+        value=value,
+        max_age=accounts.SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="lax",
+        path="/",
+        secure=_scheme(request) == "https",
+    )
+
+
+def _remember_account(response: Response, request: Request, token: str) -> None:
+    """把本次签发的票据记进「本机账号」列表，供以后免密切换。"""
+    tokens = accounts.decode_ring(request.cookies.get(accounts.RING_COOKIE_NAME))
+    _set_ring_cookie(response, request, accounts.ring_add(tokens, token))
+
+
 def _set_pin_cookie(response: Response, request: Request) -> None:
     response.set_cookie(
         key=security.COOKIE_NAME,
@@ -92,6 +114,10 @@ class ResetPasswordIn(BaseModel):
     new_password: str = Field(min_length=accounts.PWD_MIN_LEN, max_length=128)
 
 
+class SwitchIn(BaseModel):
+    user_id: int = Field(ge=1)
+
+
 def _admin_user_out(user: User) -> dict:
     """给管理员看的账号列表项：只含基本资料与时间，绝不含密码哈希 / 盐。"""
     return {
@@ -111,11 +137,19 @@ def status(request: Request, db: Session = Depends(get_db)) -> dict:
     pin_ok = security.enabled() and security.verify_token(request.cookies.get(security.COOKIE_NAME))
     has_users = accounts.users_count(db) > 0
     authed = bool(user) or pin_ok or (not has_users and not security.enabled())
+    saved: list[dict] = []
+    seen: set[int] = set()
+    for token in accounts.decode_ring(request.cookies.get(accounts.RING_COOKIE_NAME)):
+        saved_user = accounts.verify_token(db, token)
+        if saved_user and saved_user.id not in seen:
+            seen.add(saved_user.id)
+            saved.append(_user_out(saved_user))
     return {
         "mode": "account",
         "enabled": security.enabled() or has_users,
         "authed": authed,
         "user": _user_out(user) if user else None,
+        "accounts": saved,
         "has_users": has_users,
         "pin_min_len": security.PIN_MIN_LEN,
     }
@@ -131,7 +165,9 @@ def register(payload: RegisterIn, request: Request, response: Response, db: Sess
         )
     except accounts.AccountError as exc:
         raise HTTPException(400, str(exc)) from exc
-    _set_account_cookie(response, request, accounts.issue_token(user))
+    token = accounts.issue_token(user)
+    _set_account_cookie(response, request, token)
+    _remember_account(response, request, token)
     return {"ok": True, "user": _user_out(user)}
 
 
@@ -165,14 +201,57 @@ def login(payload: LoginIn, request: Request, response: Response, db: Session = 
         raise HTTPException(401, f"账号或密码不对，还可再试 {left} 次")
     accounts.clear_fails(key)
     accounts.touch_login(db, user)
-    _set_account_cookie(response, request, accounts.issue_token(user))
+    token = accounts.issue_token(user)
+    _set_account_cookie(response, request, token)
+    _remember_account(response, request, token)
     return {"ok": True, "mode": "account", "user": _user_out(user)}
 
 
 @router.post("/logout")
 def logout(response: Response) -> dict:
+    # 只清当前会话；本机账号列表保留，登录页 / 切换账号里仍可一键切回，也可单独移除
     response.delete_cookie(accounts.COOKIE_NAME, path="/")
     response.delete_cookie(security.COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@router.post("/switch")
+def switch_account(
+    payload: SwitchIn,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict:
+    """切换本机登录过的账号：只认本机账号列表里仍有效的票据，无需重新输入密码。"""
+    tokens = accounts.decode_ring(request.cookies.get(accounts.RING_COOKIE_NAME))
+    valid: list[tuple[str, User]] = []
+    target: tuple[str, User] | None = None
+    for token in tokens:
+        user = accounts.verify_token(db, token)
+        if not user:
+            continue
+        valid.append((token, user))
+        if user.id == payload.user_id and target is None:
+            target = (token, user)
+    if target is None:
+        # 顺手把已失效（改密 / 被重置 / 过期 / 停用）的票据清出列表
+        if len(valid) != len(tokens):
+            _set_ring_cookie(response, request, [t for t, _ in valid])
+        raise HTTPException(401, "该账号登录已失效，请重新输入密码登录")
+    token, user = target
+    ordered = [token] + [t for t, u in valid if u.id != user.id]
+    _set_account_cookie(response, request, token)
+    _set_ring_cookie(response, request, ordered)
+    return {"ok": True, "user": _user_out(user)}
+
+
+@router.post("/forget")
+def forget_account(payload: SwitchIn, request: Request, response: Response) -> dict:
+    """把某个账号从本机记住的账号列表里移除；若要移除的是当前账号，同时退出登录。"""
+    tokens = accounts.decode_ring(request.cookies.get(accounts.RING_COOKIE_NAME))
+    _set_ring_cookie(response, request, accounts.ring_remove(tokens, payload.user_id))
+    if accounts.token_uid(request.cookies.get(accounts.COOKIE_NAME)) == payload.user_id:
+        response.delete_cookie(accounts.COOKIE_NAME, path="/")
     return {"ok": True}
 
 
@@ -229,7 +308,9 @@ def change_password(
     except accounts.AccountError as exc:
         raise HTTPException(400, str(exc)) from exc
     # 票据混入密码哈希：改完换票，旧票全部作废
-    _set_account_cookie(response, request, accounts.issue_token(user))
+    token = accounts.issue_token(user)
+    _set_account_cookie(response, request, token)
+    _remember_account(response, request, token)
     return {"ok": True}
 
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { authApi } from '../api/auth'
 import type { AuthStatus } from '../api/auth'
+import { ICONS, Icon } from './ui'
 
 /** 通知全应用：账号状态变了（登录/注册/退出/改密后调用）。 */
 export function notifyAuthChanged() {
@@ -69,6 +70,38 @@ function AuthScreen({ status, onPass }: { status: AuthStatus; onPass: () => void
   const [nickname, setNickname] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [switchingId, setSwitchingId] = useState<number | null>(null)
+  const saved = status.accounts || []
+
+  const switchTo = async (id: number) => {
+    if (busy || switchingId !== null) return
+    setSwitchingId(id)
+    setError('')
+    try {
+      await authApi.switchAccount(id)
+      notifyAuthChanged()
+      onPass()
+    } catch (e) {
+      setError((e as Error).message)
+      onPass() // 刷新列表：已失效的账号会被服务端自动剔除
+    } finally {
+      setSwitchingId(null)
+    }
+  }
+
+  const forget = async (id: number) => {
+    if (busy || switchingId !== null) return
+    setSwitchingId(id)
+    setError('')
+    try {
+      await authApi.forgetAccount(id)
+      onPass()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSwitchingId(null)
+    }
+  }
 
   const submitting = mode === 'login'
     ? !username.trim() || !password
@@ -108,6 +141,39 @@ function AuthScreen({ status, onPass }: { status: AuthStatus; onPass: () => void
             {firstRun ? '首次使用，请创建管理员账号' : '登录后继续你的备考'}
           </p>
         </div>
+
+        {saved.length > 0 && (
+          <div className="card mb-3 p-2">
+            <p className="px-2 pb-1 pt-1 text-[11px] text-sub">本机登录过的账号，点击直接进入</p>
+            <div className="space-y-0.5">
+              {saved.map((a) => (
+                <div key={a.id} className="flex items-center gap-1 rounded-md hover:bg-raise">
+                  <button
+                    className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
+                    disabled={busy || switchingId !== null}
+                    onClick={() => switchTo(a.id)}
+                  >
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-[11px] text-white">
+                      {(a.nickname || a.username).slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{a.nickname || a.username}</span>
+                    {a.role === 'admin' && <span className="text-[10px] text-sub">管理员</span>}
+                    <span className="text-[11px] text-brand">{switchingId === a.id ? '切换中…' : '切换'}</span>
+                  </button>
+                  <button
+                    className="rounded p-1.5 text-sub hover:text-danger"
+                    title="从本机移除该账号"
+                    aria-label="从本机移除该账号"
+                    disabled={busy || switchingId !== null}
+                    onClick={() => forget(a.id)}
+                  >
+                    <Icon d={ICONS.x} className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="card space-y-3">
           <div>

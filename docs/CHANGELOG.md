@@ -5,6 +5,17 @@
 
 ---
 
+## 未发布 — 本机账号免密切换（2026-12-17）
+
+- 新增「切换账号」：同一设备上登录过的账号可互相切换，无需重新输入密码。入口有两处：① 侧栏底部账号菜单新增「切换账号」，弹窗列出本机登录过的账号（当前账号有标记），点「切换」即可换号；② 退出登录后登录页顶部会显示「本机登录过的账号」，点击直接进入，右侧 × 可从本机移除该账号
+- 后端：`services/accounts.py` 新增本机账号列表 `zb_accounts` Cookie（最多 5 个账号票据，`SECRET_KEY` HMAC-SHA256 签名，`HttpOnly`/`SameSite=Lax`/`Secure`，前端 JS 读不到票据）；新增接口 `POST /api/auth/switch`（凭列表内仍有效的票据换发 `zb_session`）、`POST /api/auth/forget`（从本机列表移除账号，移除当前账号时同时登出）；`/auth/status` 返回 `accounts` 列表；登录/注册/改密自动把新票据记入列表；**退出登录只清当前会话、保留本机账号列表**；票据仍混入密码哈希，改密 / 被管理员重置 / 停用后旧票自动失效并从列表剔除；两个新接口加入 `PUBLIC_PATHS`（只操作签名 Cookie，不返回业务数据；伪造 Cookie 401）
+- 前端：`UserMenu.tsx` 新增「切换账号」菜单项与账号切换弹窗（含「登录其他账号」）；`Gate.tsx` 登录页新增本机账号一键进入与移除；`api/auth.ts` 增加 `accounts`、`switchAccount`、`forgetAccount`；切换成功后整页刷新以清掉上一个账号的页面状态
+- 安全提示：共用设备上「退出登录」后本机仍记住该账号（为免密切换），不再使用时请在登录页点 × 移除
+- 测试：`test_tenancy.py` 新增 `test_account_switch_ring_flow`（Cookie HttpOnly、免密切换、公开白名单切换、退出保留列表、伪造/篡改 Cookie 401、被重置密码账号自动剔除、移除账号与登出）；后端 **93 passed**；前端 `npm run typecheck` 与 `npm run build` 通过
+- 同步文档：`API.md`（139 个端点 / 16 个模块）、`SECURITY.md`、`TESTING.md`、`README.md`、`ARCHITECTURE.md`
+
+---
+
 ## 未发布 — 复习资料（网盘链接）（2026-12-17）
 
 - 新增「复习资料」功能：管理员在左侧导航「复习资料」页放入夸克 / 百度 / 阿里云盘等网盘链接（标题、链接、分类、说明、排序、是否上架），所有登录用户可浏览并点击「打开资料」在新标签页直接跳转

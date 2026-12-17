@@ -10,8 +10,10 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import time
@@ -25,6 +27,8 @@ from app.core.time import now_utc
 from app.models import User
 
 COOKIE_NAME = "zb_session"
+RING_COOKIE_NAME = "zb_accounts"
+RING_MAX = 5
 SESSION_DAYS = 30
 PBKDF2_ROUNDS = 120_000
 PWD_MIN_LEN = 8
@@ -161,6 +165,71 @@ def _token_pwd_hash(db: Session, uid: str) -> str:
     except ValueError:
         return ""
     return user.pwd_hash if user else ""
+
+
+# ---------- 本机账号切换列表（zb_accounts Cookie） ----------
+# 把本机登录过的账号票据放进一个 HttpOnly + HMAC 签名的 Cookie 列表里：
+# 前端 JS 拿不到票据，只能由服务端校验后换票，切换账号无需重新输入密码。
+# 列表里只存票据本身，不存密码；票据签名混入密码哈希，改密 / 被重置 / 停用后
+# 旧票自动失效，切换时会被剔除并要求重新登录。
+
+def token_uid(token: str | None) -> int | None:
+    """从账号票据里取出 uid（不验签，仅用于去重/匹配）。"""
+    if not token:
+        return None
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        return int(parts[0])
+    except ValueError:
+        return None
+
+
+def _sign_ring(payload: str) -> str:
+    key = f"{settings.secret_key}:accounts".encode("utf-8")
+    return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def encode_ring(tokens: list[str]) -> str:
+    tokens = [t for t in tokens if token_uid(t) is not None][:RING_MAX]
+    if not tokens:
+        return ""
+    raw = json.dumps(tokens, separators=(",", ":")).encode("utf-8")
+    payload = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return f"v1.{payload}.{_sign_ring(payload)}"
+
+
+def decode_ring(raw: str | None) -> list[str]:
+    if not raw or not raw.startswith("v1."):
+        return []
+    parts = raw.split(".")
+    if len(parts) != 3:
+        return []
+    _, payload, sig = parts
+    if not hmac.compare_digest(sig, _sign_ring(payload)):
+        return []
+    try:
+        padded = payload + "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except Exception:  # noqa: BLE001 - 坏 Cookie 直接当空列表
+        return []
+    if not isinstance(data, list):
+        return []
+    return [t for t in data if isinstance(t, str) and token_uid(t) is not None][:RING_MAX]
+
+
+def ring_add(tokens: list[str], token: str) -> list[str]:
+    """新票据放最前，同一账号的旧票据顶掉，最多保留 RING_MAX 个。"""
+    uid = token_uid(token)
+    rest = [t for t in tokens if token_uid(t) != uid]
+    return [token] + rest
+
+
+def ring_remove(tokens: list[str], uid: int | None) -> list[str]:
+    if uid is None:
+        return tokens
+    return [t for t in tokens if token_uid(t) != uid]
 
 
 # ---------- 登录限流 ----------

@@ -556,3 +556,75 @@ def test_materials_admin_write_users_read_only():
         assert admin.delete(f"/api/materials/{bid}").status_code == 200
         assert admin.delete(f"/api/materials/{bid}").status_code == 404
         assert [m["id"] for m in bob.get("/api/materials?include_inactive=true").json()] == [mid]
+
+
+def test_account_switch_ring_flow():
+    """本机已登录账号免密切换：签名 Cookie 列表、退出保留列表、失效账号剔除、伪造无效。"""
+    from app.main import app
+    from app.services import accounts as accounts_mod
+
+    with TestClient(app) as c:
+        admin = _reg(c, "admin")
+        alice_r = c.post("/api/auth/register", json={"username": "alice", "password": "Passw0rd!"})
+        assert alice_r.status_code == 201, alice_r.text
+        alice = alice_r.json()["user"]
+
+        # 本机账号列表 Cookie 必须是 HttpOnly（前端 JS 读不到票据）
+        cookie_headers = c.cookies.jar
+        assert any(
+            ck.name == accounts_mod.RING_COOKIE_NAME for ck in cookie_headers
+        ), "登录后应写入本机账号列表 Cookie"
+        login_resp = c.post("/api/auth/login", json={"username": "alice", "password": "Passw0rd!"})
+        set_cookies = login_resp.headers.get_list("set-cookie")
+        assert any(
+            f"{accounts_mod.RING_COOKIE_NAME}=" in v and "HttpOnly" in v for v in set_cookies
+        ), set_cookies
+
+        # 当前登录 alice，本机记住两个账号（最近登录在前）
+        st = c.get("/api/auth/status").json()
+        assert st["user"]["username"] == "alice"
+        assert [a["username"] for a in st["accounts"]] == ["alice", "admin"]
+        assert all(set(a) == {"id", "username", "nickname", "role"} for a in st["accounts"])
+
+        # 切回 admin，无需密码
+        r = c.post("/api/auth/switch", json={"user_id": admin["id"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["user"]["username"] == "admin"
+        assert c.get("/api/auth/me").json()["username"] == "admin"
+        # 再切回 alice 也正常
+        assert c.post("/api/auth/switch", json={"user_id": alice["id"]}).status_code == 200
+        assert c.get("/api/auth/me").json()["username"] == "alice"
+        # 未在本机登录过的账号不可切换
+        assert c.post("/api/auth/switch", json={"user_id": 999999}).status_code == 401
+
+        # 退出登录：当前会话失效，但本机账号列表仍保留，登录页可一键切回
+        assert c.post("/api/auth/logout").status_code == 200
+        assert c.get("/api/auth/me").status_code == 401
+        st = c.get("/api/auth/status").json()
+        assert st["authed"] is False
+        assert {a["username"] for a in st["accounts"]} == {"admin", "alice"}
+        assert c.post("/api/auth/switch", json={"user_id": admin["id"]}).status_code == 200
+        assert c.get("/api/auth/me").json()["username"] == "admin"
+
+    # 伪造 / 篡改本机账号列表 Cookie 一律被拒
+    with TestClient(app) as forged:
+        forged.cookies.set(accounts_mod.RING_COOKIE_NAME, "v1.eyJmYWtlIjoxfQ.deadbeef")
+        assert forged.post("/api/auth/switch", json={"user_id": admin["id"]}).status_code == 401
+        assert forged.get("/api/auth/status").json()["accounts"] == []
+
+    # 管理员重置密码后，本机保存的旧票立刻失效，需要重新登录
+    with TestClient(app) as c3:
+        assert c3.post("/api/auth/login", json={"username": "alice", "password": "Passw0rd!"}).status_code == 200
+        assert c3.post("/api/auth/login", json={"username": "admin", "password": "Passw0rd!"}).status_code == 200
+        assert {a["username"] for a in c3.get("/api/auth/status").json()["accounts"]} == {"admin", "alice"}
+        r = c3.post(f"/api/auth/users/{alice['id']}/reset-password", json={"new_password": "NewPass-2027"})
+        assert r.status_code == 200, r.text
+        st = c3.get("/api/auth/status").json()
+        assert [a["username"] for a in st["accounts"]] == ["admin"], "被重置密码的账号应自动从本机列表剔除"
+        assert c3.post("/api/auth/switch", json={"user_id": alice["id"]}).status_code == 401
+
+        # 移除本机账号：从列表消失；移除的是当前账号时同时登出
+        assert c3.post("/api/auth/forget", json={"user_id": admin["id"]}).status_code == 200
+        assert c3.get("/api/auth/me").status_code == 401
+        assert c3.get("/api/auth/status").json()["accounts"] == []
+        assert c3.post("/api/auth/switch", json={"user_id": admin["id"]}).status_code == 401

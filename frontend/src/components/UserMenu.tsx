@@ -5,26 +5,65 @@ import type { AuthUser } from '../api/auth'
 import { notifyAuthChanged } from './Gate'
 import { Icon, ICONS, Modal } from './ui'
 
-/** 侧栏底部的账号卡片：点击展开菜单（退出 / 改密 / 管理后台）。 */
+/** 侧栏底部的账号卡片：点击展开菜单（切换账号 / 管理后台 / 改密 / 退出）。 */
 export default function UserMenu() {
   const navigate = useNavigate()
   const [user, setUser] = useState<AuthUser | null>(null)
+  const [accounts, setAccounts] = useState<AuthUser[]>([])
   const [open, setOpen] = useState(false)
   const [pwdOpen, setPwdOpen] = useState(false)
+  const [switchOpen, setSwitchOpen] = useState(false)
+  const [switchError, setSwitchError] = useState('')
+  const [switchingId, setSwitchingId] = useState<number | null>(null)
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [next2, setNext2] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
+  const load = () => {
+    authApi
+      .status()
+      .then((s) => {
+        setUser(s.user)
+        setAccounts(s.accounts || [])
+      })
+      .catch(() => undefined)
+  }
+
   useEffect(() => {
-    authApi.me().then(setUser).catch(() => undefined)
+    load()
   }, [])
 
   const logout = async () => {
     await authApi.logout().catch(() => undefined)
     setOpen(false)
     notifyAuthChanged()
+  }
+
+  /** 登录其他账号：退出当前会话回到登录页（本机已登录过的账号仍保留，可随时切回）。 */
+  const loginAnother = async () => {
+    setSwitchOpen(false)
+    setSwitchError('')
+    await authApi.logout().catch(() => undefined)
+    notifyAuthChanged()
+  }
+
+  const switchTo = async (id: number) => {
+    if (switchingId !== null) return
+    setSwitchingId(id)
+    setSwitchError('')
+    try {
+      await authApi.switchAccount(id)
+      setSwitchOpen(false)
+      notifyAuthChanged()
+      // 整页刷新：丢掉上一个账号在页面里的所有缓存状态
+      window.location.reload()
+    } catch (e) {
+      setSwitchError((e as Error).message)
+      load() // 已失效的账号会被服务端自动从本机列表剔除
+      setSwitchingId(null)
+    }
   }
 
   const changePwd = async () => {
@@ -45,6 +84,7 @@ export default function UserMenu() {
   }
 
   const isAdmin = user?.role === 'admin'
+  const others = accounts.filter((a) => a.id !== user?.id)
 
   return (
     <>
@@ -65,6 +105,18 @@ export default function UserMenu() {
                   管理后台
                 </button>
               )}
+              <button
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-raise"
+                onClick={() => {
+                  setOpen(false)
+                  setSwitchError('')
+                  setSwitchOpen(true)
+                  load()
+                }}
+              >
+                <Icon d={ICONS.swap} />
+                切换账号
+              </button>
               <button
                 className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-raise"
                 onClick={() => {
@@ -140,6 +192,60 @@ export default function UserMenu() {
             onClick={changePwd}
           >
             {busy ? '保存中…' : '保存新密码'}
+          </button>
+        </div>
+      </Modal>
+
+      <Modal open={switchOpen} onClose={() => setSwitchOpen(false)} title="切换账号" width={420}>
+        <div className="space-y-3">
+          <p className="text-[12px] text-sub">本机登录过的账号可以直接切换，不用重新输入密码。</p>
+          <div className="space-y-1">
+            {accounts.map((a) => {
+              const isCurrent = a.id === user?.id
+              return (
+                <div
+                  key={a.id}
+                  className="flex items-center gap-2 rounded-lg border border-line px-3 py-2"
+                >
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand text-[11px] text-white">
+                    {(a.nickname || a.username).slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="min-w-0 flex-1 leading-tight">
+                    <span className="block truncate text-[13px]">{a.nickname || a.username}</span>
+                    <span className="block text-[11px] text-sub">
+                      @{a.username}
+                      {a.role === 'admin' ? ' · 管理员' : ''}
+                    </span>
+                  </span>
+                  {isCurrent ? (
+                    <span className="text-[11px] text-sub">当前账号</span>
+                  ) : (
+                    <button
+                      className="btn text-[12px]"
+                      disabled={switchingId !== null}
+                      onClick={() => switchTo(a.id)}
+                    >
+                      {switchingId === a.id ? '切换中…' : '切换'}
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+            {others.length === 0 && (
+              <p className="rounded-lg bg-raise px-3 py-2 text-[12px] leading-relaxed text-sub">
+                本机还没有其他登录过的账号。点下方「登录其他账号」登录后，以后就能在两个账号之间一键切换。
+              </p>
+            )}
+          </div>
+          {switchError && (
+            <p className="rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{switchError}</p>
+          )}
+          <button
+            className="btn w-full text-[12px]"
+            disabled={switchingId !== null}
+            onClick={loginAnother}
+          >
+            登录其他账号
           </button>
         </div>
       </Modal>
