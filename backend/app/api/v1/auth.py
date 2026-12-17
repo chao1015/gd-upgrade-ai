@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core import security
+from app.core import security, tenancy
 from app.db.session import get_db
 from app.models import User
 from app.services import accounts
@@ -87,6 +88,23 @@ class PinIn(BaseModel):
     current_pin: str | None = None
 
 
+class ResetPasswordIn(BaseModel):
+    new_password: str = Field(min_length=accounts.PWD_MIN_LEN, max_length=128)
+
+
+def _admin_user_out(user: User) -> dict:
+    """给管理员看的账号列表项：只含基本资料与时间，绝不含密码哈希 / 盐。"""
+    return {
+        "id": user.id,
+        "username": user.username,
+        "nickname": user.nickname or user.username,
+        "role": user.role,
+        "is_active": bool(user.is_active),
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+        "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
+    }
+
+
 @router.get("/status")
 def status(request: Request, db: Session = Depends(get_db)) -> dict:
     user = accounts.verify_token(db, request.cookies.get(accounts.COOKIE_NAME))
@@ -164,6 +182,36 @@ def me(request: Request, db: Session = Depends(get_db)) -> dict:
     if not user:
         raise HTTPException(401, "请先登录")
     return _user_out(user)
+
+
+@router.get("/users")
+def list_users(db: Session = Depends(get_db)) -> dict:
+    """管理员查看注册账号列表；密码只存加盐哈希，这里不提供也不可能有明文。"""
+    tenancy.require_admin()
+    users = db.scalars(select(User).order_by(User.id)).all()
+    return {"users": [_admin_user_out(u) for u in users], "total": len(users)}
+
+
+@router.post("/users/{user_id}/reset-password")
+def admin_reset_password(
+    user_id: int,
+    payload: ResetPasswordIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    """管理员重置指定账号的密码（不校验旧密码）；对方旧会话会随改密立即失效。"""
+    tenancy.require_admin()
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(404, "账号不存在")
+    me = accounts.verify_token(db, request.cookies.get(accounts.COOKIE_NAME))
+    if me and me.id == target.id:
+        raise HTTPException(400, "修改自己的密码请使用「修改密码」")
+    try:
+        accounts.set_password(db, target, payload.new_password)
+    except accounts.AccountError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
 
 
 @router.post("/password")

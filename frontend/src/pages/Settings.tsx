@@ -12,7 +12,7 @@ import type {
 } from '../api/types'
 import { useNavigate } from 'react-router-dom'
 import { authApi } from '../api/auth'
-import type { AuthStatus } from '../api/auth'
+import type { AdminUserItem, AuthStatus } from '../api/auth'
 import { Card, cx, ErrorBar, Icon, ICONS, Loader, SectionTitle } from '../components/ui'
 
 const PURPOSE_LABEL: Record<string, string> = {
@@ -281,6 +281,7 @@ export default function Settings() {
       </div>
 
       {auth?.user?.role === 'admin' && <BackupCard />}
+      {auth?.user?.role === 'admin' && <UserManageCard currentUserId={auth.user.id} />}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="space-y-3">
@@ -400,6 +401,133 @@ export default function Settings() {
         </Card>
       </div>
     </div>
+  )
+}
+
+function fmtTs(v: string | null): string {
+  if (!v) return '—'
+  const d = new Date(v)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleString('zh-CN', {
+    hour12: false,
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function UserManageCard({ currentUserId }: { currentUserId: number }) {
+  const [users, setUsers] = useState<AdminUserItem[]>([])
+  const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
+  const [editing, setEditing] = useState<number | null>(null)
+  const [newPwd, setNewPwd] = useState('')
+  const [busyId, setBusyId] = useState<number | null>(null)
+
+  const load = () => {
+    authApi
+      .listUsers()
+      .then((r) => setUsers(r.users))
+      .catch((e: Error) => setError(e.message))
+  }
+
+  useEffect(load, [])
+
+  const submitReset = async (u: AdminUserItem) => {
+    if (newPwd.length < 8) {
+      setMsg('新密码至少 8 位')
+      return
+    }
+    setBusyId(u.id)
+    setMsg('')
+    try {
+      await authApi.resetUserPassword(u.id, newPwd)
+      setMsg(`已重置 ${u.username} 的密码，对方需要用新密码重新登录`)
+      setEditing(null)
+      setNewPwd('')
+    } catch (e) {
+      setMsg((e as Error).message)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <Card className="space-y-3">
+      <SectionTitle
+        title="用户管理"
+        desc="查看已注册账号并重置密码；密码只存加盐哈希，管理员也无法查看原密码"
+      />
+      <ErrorBar message={error} />
+      {msg && <p className="text-[12px] text-sub">{msg}</p>}
+      {users.length === 0 ? (
+        <p className="text-[12px] text-sub">还没有注册账号。</p>
+      ) : (
+        <ul className="space-y-2">
+          {users.map((u) => (
+            <li key={u.id} className="border-b border-line pb-2 text-[12px] last:border-0 last:pb-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{u.username}</span>
+                {u.nickname && u.nickname !== u.username && (
+                  <span className="text-sub">{u.nickname}</span>
+                )}
+                <span className="chip">{u.role === 'admin' ? '管理员' : '普通账号'}</span>
+                {!u.is_active && <span className="chip">已停用</span>}
+                <span className="flex-1" />
+                {u.id !== currentUserId && editing !== u.id && (
+                  <button
+                    className="btn text-[11px]"
+                    onClick={() => {
+                      setEditing(u.id)
+                      setNewPwd('')
+                      setMsg('')
+                    }}
+                  >
+                    重置密码
+                  </button>
+                )}
+                {u.id === currentUserId && <span className="text-[11px] text-sub">当前账号</span>}
+              </div>
+              <p className="mt-1 text-[11px] text-sub">
+                注册 {fmtTs(u.created_at)} · 最近登录 {fmtTs(u.last_login_at)}
+              </p>
+              {editing === u.id && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <input
+                    className="input max-w-[220px] flex-1"
+                    type="text"
+                    autoComplete="off"
+                    placeholder="输入新密码（至少 8 位）"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-primary text-[11px]"
+                    disabled={busyId === u.id}
+                    onClick={() => submitReset(u)}
+                  >
+                    {busyId === u.id ? '重置中…' : '确认重置'}
+                  </button>
+                  <button
+                    className="btn text-[11px]"
+                    onClick={() => {
+                      setEditing(null)
+                      setNewPwd('')
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="rounded-lg bg-raise p-2.5 text-[11.5px] leading-relaxed text-sub">
+        管理员只能查看账号、昵称、角色、注册与最近登录时间，看不到密码明文，也不能代登录。重置密码后，对方在所有设备上的旧登录会自动失效，需用新密码重新登录。
+      </p>
+    </Card>
   )
 }
 

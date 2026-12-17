@@ -16,9 +16,22 @@ export interface AuthStatus {
   pin_min_len: number
 }
 
+export interface AdminUserItem {
+  id: number
+  username: string
+  nickname: string
+  role: 'admin' | 'user'
+  is_active: boolean
+  created_at: string | null
+  last_login_at: string | null
+}
+
 export const authApi = {
   status: () => api.get<AuthStatus>('/auth/status'),
   me: () => api.get<AuthUser>('/auth/me'),
+  listUsers: () => api.get<{ users: AdminUserItem[]; total: number }>('/auth/users'),
+  resetUserPassword: (id: number, new_password: string) =>
+    api.post<{ ok: boolean }>(`/auth/users/${id}/reset-password`, { new_password }),
   register: (username: string, password: string, nickname?: string) =>
     api.post<{ ok: boolean; user: AuthUser }>('/auth/register', {
       username,

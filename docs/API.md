@@ -18,7 +18,7 @@
 
 ---
 
-## 1. 认证与账号 `/api/auth`（8）
+## 1. 认证与账号 `/api/auth`（10）
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
@@ -30,6 +30,8 @@
 | POST | `/auth/password` | 修改密码 `{current_password,new_password}`；改后旧票失效 |
 | POST | `/auth/pin` | 【兼容】设置/修改旧 PIN |
 | DELETE | `/auth/pin` | 【兼容】关闭旧 PIN |
+| GET | `/auth/users` | 【仅管理员】注册账号列表 `{users:[{id,username,nickname,role,is_active,created_at,last_login_at}],total}`；绝不含密码/哈希/盐；普通账号 403 |
+| POST | `/auth/users/{id}/reset-password` | 【仅管理员】重置指定账号密码 `{new_password}`（≥8 位）；对方旧会话立即失效；不能重置自己（400）；普通账号 403 |
 
 ## 2. 管理后台 `/api/admin`（5，独立 `zb_admin`）
 

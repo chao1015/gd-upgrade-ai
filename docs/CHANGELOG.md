@@ -5,7 +5,17 @@
 
 ---
 
-## 未发布 — 访问统计按设备合并浏览器（2026-12-17）
+## 未发布 — 管理员用户管理（2026-12-17）
+
+- 新增业务管理员专属「用户管理」：`GET /api/auth/users` 查看注册账号列表（用户名、昵称、角色、状态、注册时间、最近登录时间），`POST /api/auth/users/{id}/reset-password` 重置他人密码；均走 `tenancy.require_admin()`，普通账号 403、未登录 401
+- 安全口径：列表接口不返回 `pwd_hash`/`salt`，密码仍只存 PBKDF2 加盐哈希，管理员无法查看明文，只能重置；禁止通过该接口改自己密码；重置后对方旧会话立即失效
+- 设置页对管理员展示「用户管理」卡片（列表 + 行内重置密码）
+- 测试：`test_tenancy.py` 新增 `test_user_list_and_reset_password_admin_only`（越权、字段白名单、重置后旧会话失效）；后端 **91 passed**
+- 同步文档：`API.md`、`SECURITY.md`
+
+---
+
+## 访问统计按设备合并浏览器（2026-12-17，已上线）
 
 - **设备统计口径调整**：设备指纹由「IP + UA」改为「IP + 设备签名（OS/机型，不含浏览器）」，同一台设备用 Chrome / Edge / 微信内置浏览器访问合并为 1 台访客；历史访问流水在聚合时按新口径重新归并，无需迁移旧数据。换网络（IP 变化）仍算不同设备，属无登录体系固有限制
 - `services/access_stats.py`：新增 `device_signature()` / `device_label()`；`overview()` 设备项 `label` 不再带浏览器，新增 `browsers` 列表（`browser` 字段改为多浏览器拼接）

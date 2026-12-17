@@ -390,3 +390,74 @@ def test_user_cannot_add_words_to_admin_global_book():
             if b is not None:
                 db.delete(b)
             db.commit()
+
+
+def test_user_list_and_reset_password_admin_only():
+    """管理员可查看账号列表（不含密码）并重置他人密码；普通账号/未登录不可越权。"""
+    from app.main import app
+    from app.services import accounts
+
+    accounts._fails.clear()
+    with TestClient(app) as admin, TestClient(app) as alice, TestClient(app) as bob:
+        a = _reg(admin, "admin")
+        au = _reg(alice, "alice")
+        bu = _reg(bob, "bob")
+        assert a["role"] == "admin" and au["role"] == "user" and bu["role"] == "user"
+
+        # 普通账号不能查看账号列表，也不能重置他人/自己密码
+        assert alice.get("/api/auth/users").status_code == 403
+        assert alice.post(
+            f"/api/auth/users/{bu['id']}/reset-password", json={"new_password": "Hacked-123"}
+        ).status_code == 403
+        assert alice.post(
+            f"/api/auth/users/{au['id']}/reset-password", json={"new_password": "Hacked-123"}
+        ).status_code == 403
+
+        # 未登录不能访问
+        with TestClient(app) as anon:
+            assert anon.get("/api/auth/users").status_code == 401
+            assert anon.post(
+                f"/api/auth/users/{au['id']}/reset-password", json={"new_password": "Hacked-123"}
+            ).status_code == 401
+
+        # 管理员可列出全部账号，且响应只含基本资料，绝不含密码 / 哈希 / 盐
+        r = admin.get("/api/auth/users")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        usernames = {u["username"] for u in body["users"]}
+        assert {"admin", "alice", "bob"} <= usernames
+        expected_keys = {"id", "username", "nickname", "role", "is_active", "created_at", "last_login_at"}
+        for u in body["users"]:
+            assert set(u) == expected_keys
+        assert "pwd_hash" not in r.text and "salt" not in r.text
+
+        # 管理员不能通过该接口改自己的密码（应走「修改密码」）
+        assert admin.post(
+            f"/api/auth/users/{a['id']}/reset-password", json={"new_password": "NewPass-2027"}
+        ).status_code == 400
+
+        # 参数校验与不存在账号
+        assert admin.post(
+            f"/api/auth/users/{au['id']}/reset-password", json={"new_password": "short"}
+        ).status_code == 422
+        assert admin.post(
+            "/api/auth/users/999999/reset-password", json={"new_password": "NewPass-2027"}
+        ).status_code == 404
+
+        # 管理员重置 alice 密码：旧会话立即失效，旧密码不能登录，新密码可以
+        old_cookie = alice.cookies.get("zb_session")
+        reset = admin.post(
+            f"/api/auth/users/{au['id']}/reset-password", json={"new_password": "Reset-2027"}
+        )
+        assert reset.status_code == 200, reset.text
+        with TestClient(app, cookies={"zb_session": old_cookie}) as stale:
+            assert stale.get("/api/auth/me").status_code == 401
+        assert alice.post(
+            "/api/auth/login", json={"username": "alice", "password": "Passw0rd!"}
+        ).status_code == 401
+        assert alice.post(
+            "/api/auth/login", json={"username": "alice", "password": "Reset-2027"}
+        ).status_code == 200
+        # bob 不受影响
+        assert bob.get("/api/auth/me").status_code == 200
+    accounts._fails.clear()

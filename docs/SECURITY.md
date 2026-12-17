@@ -33,7 +33,7 @@
 
 | 体系 | 凭证 | 作用 | 存储 |
 |---|---|---|---|
-| **业务管理员**（`users.role = "admin"`） | 账号密码，Cookie `zb_session` | 管理全局内容：题目/知识点/词书/全局 AI 模型/判分策略/AI 设置；查看全部账号数据 | `users` 表（PBKDF2 哈希 + 随机盐） |
+| **业务管理员**（`users.role = "admin"`） | 账号密码，Cookie `zb_session` | 管理全局内容：题目/知识点/词书/全局 AI 模型/判分策略/AI 设置；查看全部账号数据；查看注册账号列表并重置他人密码（看不到任何密码明文） | `users` 表（PBKDF2 哈希 + 随机盐） |
 | **管理后台管理员**（`/admin`） | 账号密码，Cookie `zb_admin` | 查看访问统计、设备列表、改管理后台密码、查看/下载/创建应用备份（`/api/system/*` 属于业务接口，受 `zb_session` 门禁约束） | `app_config['admin']`（PBKDF2 哈希 + 随机盐） |
 | **旧访问口令 PIN（兼容遗留）** | 口令，Cookie `zb_session`（旧票格式） | 升级过渡用；当前线上 `pin enabled: False` | `app_config['security']` |
 
@@ -53,6 +53,7 @@
 
 - 未登录访问任何业务 `/api/*` → 401（除 `PUBLIC_PATHS`：`/api/health`、`/api/auth/status`、`/api/auth/login`、`/api/auth/register`；`/api/admin/*` 独立校验）。
 - 普通账号修改全局判分策略、AI 设置 → 403（测试覆盖）。
+- 用户管理：`GET /api/auth/users`、`POST /api/auth/users/{id}/reset-password` 仅业务管理员可用（`require_admin()`，普通账号 403、未登录 401）；响应只含账号资料与时间，不含 `pwd_hash`/`salt`；密码只存 PBKDF2 加盐哈希，任何人（含管理员、数据库持有者）都无法还原明文，只能重置；管理员不能通过该接口改自己密码（400）；被重置账号的旧会话票据立即失效（`test_tenancy.py::test_user_list_and_reset_password_admin_only` 覆盖）。
 - 普通账号修改/删除管理员全局题、他人私有题 → 403 或 404（测试 `test_cross_user_write_is_forbidden` 覆盖）。
 - 普通账号不能改/删管理员全局 AI 模型，不能探活/使用他人私有模型 → 403/404（测试覆盖）。
 - 原缺口（2026-12-16 已修复并上线）：备份接口缺少 `require_admin()`；普通账号可向全局词书加词（见 §4.2 / §4.3）。
