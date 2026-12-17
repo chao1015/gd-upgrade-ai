@@ -5,6 +5,15 @@
 
 ---
 
+## 背单词 · 打乱单词顺序选项（2026-12-17，本地完成，未部署）
+
+- 背词准备页「选择学习方式」新增「打乱单词顺序」复选框：默认关闭（保持后端原有顺序，例如智能模式按到期时间、错词专项按错误次数排序），开启后本轮按随机顺序显示；偏好以 `localStorage` 键 `zb:vocab:shuffle` 跨轮次保留，隐私模式不可写时仅本页生效
+- 实现位于前端：`frontend/src/api/vocab.ts` 新增 `shuffleQueue`（按 `word_id` 去重保留首次 + Fisher-Yates 洗牌，纯函数不修改原数组）；`VocabStudy.tsx` 在 `begin()` 中仅在开关开启时调用它，学习页顶部显示「已打乱顺序」标识
+- 边界：同一轮每个单词只出现一次且全部覆盖；只重排显示顺序，队列仍一次性生成，答题仍按 `word_id` 提交 `/vocab/study/answer`，复习间隔、错词本、统计与进度记录均不受影响；错词本「重测」入口同样遵循该偏好；后端接口、schema 与数据结构无变化
+- 验证：后端 `119 passed`；前端 `npm run typecheck && npm run build` 通过（产物 `index-34N_WbyS.js`）；`shuffleQueue` 运行时校验通过（6 词洗牌后长度/唯一数均为 6、全覆盖、顺序改变、原数组不变；含重复输入去重为 3 个唯一词；30 次洗牌得到 30 种不同顺序）
+
+---
+
 ## 历年真题资料库 · 阶段四试点 + 上线（2026-12-17，已部署上线）
 
 - **部署上线**：阶段三/五（`8c541e3`）打包 `backend/app` + `frontend/dist` 上传 `/opt/zb2027`，线上备份 `backups/pre-exambank-20261217-205502/`（backend app、frontend dist、db 备份）→ `docker compose up -d --build` → 线上验证通过（容器 healthy；openapi exam-bank 35 个路径含 20 个新端点；8 张新表与 `questions` 5 列存在；行数不变 users=3 / questions=2333 / vocab_words=3003 / study_materials=7 / exam_papers=0；`index-nn4KxhVB.js` 200；匿名 exam-bank 接口 401；前端含「质量与核验」「核定答案」「真题分析」）

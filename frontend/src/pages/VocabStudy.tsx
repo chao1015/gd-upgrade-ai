@@ -8,7 +8,7 @@ import type {
   VocabPlanWord,
   VocabQueueItem,
 } from '../api/types'
-import { fmtDateTime, speakWord } from '../api/vocab'
+import { fmtDateTime, shuffleQueue, speakWord } from '../api/vocab'
 import VocabAi from '../components/VocabAi'
 import VocabTabs from '../components/VocabTabs'
 import {
@@ -85,6 +85,14 @@ export default function VocabStudy() {
   const [mode, setMode] = useState(search.get('mode') || 'en2zh')
   const [scope, setScope] = useState('smart')
   const [count, setCount] = useState(20)
+  // 「打乱单词顺序」偏好：默认关闭（保持后端原有顺序），跨轮次记住用户选择
+  const [shuffle, setShuffle] = useState(() => {
+    try {
+      return localStorage.getItem('zb:vocab:shuffle') === '1'
+    } catch {
+      return false
+    }
+  })
   const [plan, setPlan] = useState<VocabPlan | null>(null)
   const [planLoading, setPlanLoading] = useState(true)
   const [planNonce, setPlanNonce] = useState(0)
@@ -106,6 +114,14 @@ export default function VocabStudy() {
   const item = phase === 'study' ? queue[idx] : null
 
   useEffect(() => {
+    try {
+      localStorage.setItem('zb:vocab:shuffle', shuffle ? '1' : '0')
+    } catch {
+      /* 隐私模式下 localStorage 不可用时忽略，开关仍在本页生效 */
+    }
+  }, [shuffle])
+
+  useEffect(() => {
     api
       .get<VocabBook[]>('/vocab/books')
       .then(setBooks)
@@ -122,7 +138,8 @@ export default function VocabStudy() {
   }, [bookId, planNonce])
 
   const begin = (items: VocabQueueItem[]) => {
-    setQueue(items)
+    // 开启时仅重排本轮顺序；关闭时原样使用后端队列（如按到期时间/错次排序）
+    setQueue(shuffle ? shuffleQueue(items) : items)
     setIdx(0)
     setAnswer(null)
     setInput('')
@@ -271,6 +288,7 @@ export default function VocabStudy() {
             第 {idx + 1} / {queue.length} 题
           </span>
           <span className="chip">{modeLabel}</span>
+          {shuffle && <span className="chip text-brand">已打乱顺序</span>}
           {item.book_name && <span className="chip">{item.book_name}</span>}
           {item.is_new && <span className="chip text-brand">新词</span>}
           {item.wrong_count > 0 && <span className="chip text-danger">曾错 {item.wrong_count} 次</span>}
@@ -710,6 +728,17 @@ export default function VocabStudy() {
               </option>
             ))}
           </select>
+          <label
+            className="flex cursor-pointer items-center gap-1.5 text-[12px] text-sub"
+            title="开启后本轮按随机顺序显示；每个单词仍只出现一次且全部覆盖，不影响进度记录"
+          >
+            <input
+              type="checkbox"
+              checked={shuffle}
+              onChange={(e) => setShuffle(e.target.checked)}
+            />
+            打乱单词顺序
+          </label>
         </div>
 
         <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
@@ -735,6 +764,7 @@ export default function VocabStudy() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[12px] text-sub">
             学习过程中会自动记录答题结果与用时；答错自动进入错词本，不认识的词缩短复习间隔。
+            {shuffle && ' 已开启打乱顺序：本轮每个单词只出现一次且全部覆盖，进度不受显示顺序影响。'}
           </p>
           <button className="btn btn-primary" disabled={starting} onClick={start}>
             <Icon d={ICONS.play} /> {starting ? '准备中…' : '开始学习'}

@@ -57,3 +57,27 @@ export function fmtDateTime(iso?: string | null): string {
     minute: '2-digit',
   })
 }
+
+/**
+ * 打乱一轮背词队列：先按 word_id 去重（保留首次出现），再用 Fisher-Yates 洗牌。
+ *
+ * - 去重保证「每个单词只出现一次」，返回全部去重条目保证「全部覆盖」；
+ * - 只改变顺序，不改动条目内容或数量，因此答题进度（按 word_id 提交）不受影响；
+ * - 纯函数：不修改传入数组，调用方可放心用于状态更新。
+ */
+export function shuffleQueue<T extends { word_id: number }>(items: T[]): T[] {
+  const unique: T[] = []
+  const seen = new Set<number>()
+  for (const item of items) {
+    if (seen.has(item.word_id)) continue
+    seen.add(item.word_id)
+    unique.push(item)
+  }
+  for (let i = unique.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = unique[i]
+    unique[i] = unique[j]
+    unique[j] = tmp
+  }
+  return unique
+}
