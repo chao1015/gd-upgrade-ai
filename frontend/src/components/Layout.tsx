@@ -16,7 +16,7 @@ const NAV = [
   { to: '/mistakes', label: '错题本', icon: ICONS.flag },
   { to: '/vocab', label: '英语单词', icon: ICONS.vocab },
   { to: '/review', label: '复习', icon: ICONS.repeat },
-  { to: '/materials', label: '复习资料', icon: ICONS.folder },
+  { to: '/materials', label: '网盘资料', icon: ICONS.folder },
   { to: '/stats', label: '数据', icon: ICONS.chart },
   { to: '/settings', label: '设置', icon: ICONS.gear },
 ]

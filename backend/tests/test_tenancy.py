@@ -464,7 +464,7 @@ def test_user_list_and_reset_password_admin_only():
 
 
 def test_materials_admin_write_users_read_only():
-    """复习资料（网盘链接）：管理员增删改，所有账号只读；普通账号写入 403；非法链接被拒。"""
+    """网盘资料（网盘链接）：管理员增删改，所有账号只读；普通账号写入 403；非法链接被拒。"""
     from app.main import app
     from app.db.session import SessionLocal
     from app.models import StudyMaterial

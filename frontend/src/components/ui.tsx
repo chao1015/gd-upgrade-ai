@@ -149,12 +149,15 @@ export function Modal({
   title,
   children,
   width = 560,
+  placement = 'center',
 }: {
   open: boolean
   onClose: () => void
   title: string
   children: ReactNode
   width?: number
+  /** center：居中弹窗；top-right：右上角浮层（更显眼、不遮挡主内容） */
+  placement?: 'center' | 'top-right'
 }) {
   useEffect(() => {
     if (!open) return
@@ -168,11 +171,17 @@ export function Modal({
   if (!open) return null
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/35 p-4 md:p-8"
+      className={cx(
+        'fixed inset-0 z-50 flex items-start overflow-y-auto bg-black/35 p-4',
+        placement === 'top-right' ? 'justify-end md:p-5' : 'justify-center md:p-8',
+      )}
       onMouseDown={onClose}
     >
       <div
-        className="w-full rounded-xl2 border border-line bg-surface shadow-xl"
+        className={cx(
+          'w-full rounded-xl2 border border-line bg-surface shadow-xl',
+          placement === 'top-right' && 'md:mt-1',
+        )}
         style={{ maxWidth: width }}
         onMouseDown={(e) => e.stopPropagation()}
       >

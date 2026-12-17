@@ -165,7 +165,7 @@ subjects, knowledge_nodes, access_logs, question_nodes
 | question_id | FK→questions.id，CASCADE |
 | node_id | FK→knowledge_nodes.id，CASCADE |
 
-**`study_materials`（归属：owner_id，共享表）** — 复习资料（网盘链接）
+**`study_materials`（归属：owner_id，共享表）** — 网盘资料（网盘链接）
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | title | str | 资料名称（≤120） |

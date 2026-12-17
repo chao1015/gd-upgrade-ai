@@ -123,7 +123,7 @@ class Question(SharedMixin, Base):
 
 
 class StudyMaterial(SharedMixin, Base):
-    """复习资料（网盘链接）：管理员维护的全局资料，所有登录账号可读并跳转。
+    """网盘资料（网盘链接）：管理员维护的全局资料，所有登录账号可读并跳转。
 
     owner_id 为空 = 管理员创建的全局资料；写接口统一走 require_admin()，
     普通账号只能浏览，不能新增/修改/删除。链接只允许 http/https。

@@ -177,7 +177,7 @@ export default function Materials() {
   return (
     <div className="space-y-4">
       <SectionTitle
-        title="复习资料"
+        title="网盘资料"
         desc="管理员整理的网盘资料，点击「打开资料」直接跳转到对应的夸克 / 百度等网盘"
         right={
           isAdmin ? (
@@ -198,8 +198,8 @@ export default function Materials() {
         <Empty
           text={
             isAdmin
-              ? '还没有复习资料，点右上角「添加资料」放入第一条网盘链接'
-              : '管理员还没有上传复习资料，稍后再来看看'
+              ? '还没有网盘资料，点右上角「添加资料」放入第一条网盘链接'
+              : '管理员还没有上传网盘资料，稍后再来看看'
           }
           action={
             isAdmin ? (

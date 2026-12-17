@@ -196,7 +196,13 @@ export default function UserMenu() {
         </div>
       </Modal>
 
-      <Modal open={switchOpen} onClose={() => setSwitchOpen(false)} title="切换账号" width={420}>
+      <Modal
+        open={switchOpen}
+        onClose={() => setSwitchOpen(false)}
+        title="切换账号"
+        width={420}
+        placement="top-right"
+      >
         <div className="space-y-3">
           <p className="text-[12px] text-sub">本机登录过的账号可以直接切换，不用重新输入密码。</p>
           <div className="space-y-1">

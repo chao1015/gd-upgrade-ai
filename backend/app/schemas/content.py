@@ -170,7 +170,7 @@ class ImportResult(BaseModel):
     messages: list[str] = []
 
 
-# ---------- 复习资料（网盘链接） ----------
+# ---------- 网盘资料（网盘链接） ----------
 # 按域名后缀自动识别网盘类型，管理员也可以手动填写。
 _MATERIAL_PROVIDERS: tuple[tuple[str, str], ...] = (
     ("quark.cn", "夸克网盘"),
