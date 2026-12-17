@@ -12,6 +12,7 @@
 - 管理后台 `/admin`：设备列表展示该设备用过的浏览器，页脚口径说明同步更新
 - 测试：`test_admin.py` 新增 `test_device_fingerprint_merges_browsers`，并覆盖同一 IP 下多浏览器合并；后端 **90 passed**
 - 同步文档：`API.md`、`SECURITY.md`
+- 已部署上线（2026-12-17 16:41）：上线前备份代码 `/opt/zb2027/backups/pre-device-merge-20261217-164131/`、数据库 `backups/db-20261217-164130.db.gz`（600）；重建镜像并健康检查通过；线上验证新逻辑 `device_id` 合并 Firefox/Edge、页面资源 `index-B8l4ZxT4.js` 200、未授权 `/api/admin/overview` 401，数据量不变（users=3、questions=2333、vocab_words=3003）
 
 ---
 
