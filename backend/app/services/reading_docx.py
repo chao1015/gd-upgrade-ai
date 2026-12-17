@@ -7,8 +7,8 @@ answer / analysis），供 `reading_service` 归一化、查重、本地词形�
 - 纯本地解析，不调用 AI，不写数据库，不修改 DOCX 源文件；
 - 每篇固定六节：01 英文原文 / 02 中文翻译 / 03 本篇目标词汇 / 04 重点词汇语境讲解 /
   05 阅读理解 / 06 标准答案与详细解析；
-- 目标词汇表与语境讲解不进入阅读表（阶段 1 表结构无对应列），仅随解析结果返回，
-  用于导入前交叉核验（目标词 / 题量 / 答案完整性）。
+- 阶段 2 起「03 本篇目标词汇」随文章输出 targets 字段（存 reading_article_targets 新表），
+  用于区分目标词高亮与其他考纲词查词；语境讲解不进入阅读表，仅随解析结果返回供核验。
 
 用法：
     from app.services import reading_docx
@@ -95,6 +95,7 @@ def to_article(parsed: ParsedArticle) -> dict[str, Any]:
         "questions": list(parsed.questions),
         "answer": list(parsed.answers),
         "analysis": list(parsed.analysis),
+        "targets": [dict(t) for t in parsed.target_words],
     }
 
 

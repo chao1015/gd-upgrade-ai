@@ -14,7 +14,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core import tenancy
-from app.models import ReadingArticle, ReadingUserProgress, ReadingWordOccurrence, VocabBook, VocabWord
+from app.models import (
+    ReadingArticle,
+    ReadingArticleTarget,
+    ReadingUserProgress,
+    ReadingWordOccurrence,
+    VocabBook,
+    VocabWord,
+)
 from app.services import reading_match as rm
 
 READING_BOOK_NAME = "广东专升本考纲词汇"
@@ -56,11 +63,32 @@ def _as_list(value: Any) -> list[Any]:
     return [value]
 
 
+def _normalize_targets(raw: Any) -> list[dict[str, str]]:
+    """归一化本篇目标词表：支持 dict 列表或字符串列表，按归一化词形去重保序。"""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in _as_list(raw):
+        if isinstance(item, dict):
+            word = str(item.get("word") or item.get("target") or item.get("target_word") or item.get("单词") or "").strip()
+            pos = str(item.get("pos") or item.get("词性") or "").strip()
+            meaning = str(item.get("meaning") or item.get("释义") or "").strip()
+        else:
+            word = str(item or "").strip()
+            pos = meaning = ""
+        norm = rm.normalize_target_word(word)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append({"word": word, "surface_norm": norm, "pos": pos, "meaning": meaning})
+    return out
+
+
 def normalize_article(raw: dict[str, Any]) -> dict[str, Any]:
-    """把原始 JSON 统一成内部结构化格式（阶段 1 只接受 JSON）。"""
+    """把原始 JSON 统一成内部结构化格式（阶段 2 起支持 targets 目标词表）。"""
     title = str(raw.get("title") or raw.get("标题") or "").strip()
     paragraphs = _as_list(raw.get("paragraphs") or raw.get("正文") or raw.get("body") or raw.get("content"))
     paragraphs = [str(p).strip() for p in paragraphs if str(p).strip()]
+    targets_raw = raw.get("targets") or raw.get("target_words") or raw.get("目标词") or raw.get("目标词汇")
     return {
         "no": str(raw.get("no") or raw.get("编号") or "").strip() or None,
         "title": title,
@@ -71,6 +99,7 @@ def normalize_article(raw: dict[str, Any]) -> dict[str, Any]:
         "questions": _as_list(raw.get("questions") or raw.get("题目")),
         "answer": _as_list(raw.get("answer") or raw.get("答案")),
         "analysis": _as_list(raw.get("analysis") or raw.get("解析")),
+        "targets": _normalize_targets(targets_raw),
     }
 
 
@@ -100,7 +129,7 @@ def preview_articles(
             previews.append({"index": idx, "error": "标题或正文为空", "title": art["title"]})
             continue
         occs, report = rm.match_occurrences(
-            article_id=-1, paragraphs=art["paragraphs"], index=index
+            article_id=-1, paragraphs=art["paragraphs"], index=index, targets=art["targets"]
         )
         art_out = dict(art)
         art_out.update({
@@ -109,6 +138,7 @@ def preview_articles(
             "duplicate": duplicate,
             "word_count": sum(len(p.replace(" ", "")) for p in art["paragraphs"]),
             "match_report": report,
+            "targets": art["targets"],
             "sample_highlights": [
                 {"surface_form": o.surface_form, "word_id": o.word_id, "review_status": o.review_status}
                 for o in occs[:8]
@@ -138,6 +168,7 @@ def commit_articles(
     total_occ = 0
     total_confirmed = 0
     total_pending = 0
+    total_inflection = 0
 
     for raw in raw_articles:
         art = normalize_article(raw)
@@ -168,9 +199,26 @@ def commit_articles(
         db.add(article_obj)
         db.flush()  # 取 id
 
-        occs, _ = rm.match_occurrences(
-            article_id=article_obj.id, paragraphs=art["paragraphs"], index=index
+        # 目标词表（只写 reading_article_targets 新表，不建词/不改词库）
+        for t in art["targets"]:
+            db.add(
+                ReadingArticleTarget(
+                    article_id=article_obj.id,
+                    word_id=index.get(t["surface_norm"]),
+                    word=t["word"],
+                    surface_norm=t["surface_norm"],
+                    pos=t["pos"] or None,
+                    meaning=t["meaning"] or None,
+                )
+            )
+
+        occs, report = rm.match_occurrences(
+            article_id=article_obj.id,
+            paragraphs=art["paragraphs"],
+            index=index,
+            targets=art["targets"],
         )
+        total_inflection += report.get("target_inflection_count", 0)
         for occ in occs:
             db.add(ReadingWordOccurrence(**occ.to_row()))
             total_occ += 1
@@ -189,7 +237,31 @@ def commit_articles(
         "occurrence_count": total_occ,
         "confirmed_count": total_confirmed,
         "pending_count": total_pending,
+        "target_inflection_count": total_inflection,
     }
+
+
+def article_targets(db: Session, article_id: int) -> list[ReadingArticleTarget]:
+    """本篇目标词表（按词库顺序）。只读，用于详情/列表统计与前端高亮分层。"""
+    return list(
+        db.scalars(
+            select(ReadingArticleTarget)
+            .where(ReadingArticleTarget.article_id == article_id)
+            .order_by(ReadingArticleTarget.id)
+        ).all()
+    )
+
+
+def target_hit_norms(confirmed_surfaces: set[str]) -> set[str]:
+    """目标词命中口径：已确认出现的词形本身 + 其保守屈折变形原形。
+
+    这样第 33 篇目标词表同时列出 left/leave、lay/lie 时，leave/lie 也能凭
+    left/lay 的屈折覆盖记为命中；-er/-ly 派生（teacher/owner/poster）不计入。
+    """
+    covered = set(confirmed_surfaces)
+    for sn in confirmed_surfaces:
+        covered.update(rm.inflection_bases(sn))
+    return covered
 
 
 def article_stats(db: Session, article_id: int) -> dict[str, int]:
@@ -199,14 +271,20 @@ def article_stats(db: Session, article_id: int) -> dict[str, int]:
         .group_by(ReadingWordOccurrence.review_status)
     ).all()
     counts = {status: n for status, n in rows}
-    confirmed_ids = set(
-        db.scalars(
-            select(ReadingWordOccurrence.word_id).where(
-                ReadingWordOccurrence.article_id == article_id,
-                ReadingWordOccurrence.word_id.is_not(None),
-                ReadingWordOccurrence.review_status.in_(CONFIRMED_STATUSES),
-            )
-        ).all()
+    confirmed_rows = db.execute(
+        select(ReadingWordOccurrence.word_id, ReadingWordOccurrence.surface_norm).where(
+            ReadingWordOccurrence.article_id == article_id,
+            ReadingWordOccurrence.word_id.is_not(None),
+            ReadingWordOccurrence.review_status.in_(CONFIRMED_STATUSES),
+        )
+    ).all()
+    confirmed_ids = {wid for wid, _ in confirmed_rows if wid is not None}
+    covered = target_hit_norms({sn for _, sn in confirmed_rows})
+    targets = article_targets(db, article_id)
+    target_hit_count = sum(
+        1
+        for t in targets
+        if (t.word_id is not None and t.word_id in confirmed_ids) or t.surface_norm in covered
     )
     return {
         "confirmed_word_count": len(confirmed_ids),
@@ -214,6 +292,8 @@ def article_stats(db: Session, article_id: int) -> dict[str, int]:
         "confirmed_occurrence_count": sum(counts.get(s, 0) for s in CONFIRMED_STATUSES),
         "pending_count": counts.get("pending", 0),
         "unmatched_count": counts.get("none", 0),
+        "target_count": len(targets),
+        "target_hit_count": target_hit_count,
     }
 
 

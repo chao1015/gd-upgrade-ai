@@ -24,6 +24,7 @@ from app.schemas.reading import (
     ReadStatusIn,
     ReviewIn,
     ReviewListOut,
+    TargetOut,
 )
 from app.services import reading_service as svc
 
@@ -87,6 +88,10 @@ def get_article(article_id: int, db: Session = Depends(get_db)) -> ArticleDetail
         )
         .order_by(ReadingWordOccurrence.para_index, ReadingWordOccurrence.start_offset)
     ).all()
+    targets = svc.article_targets(db, article_id)
+    target_word_ids = {t.word_id for t in targets if t.word_id is not None}
+    confirmed_word_ids = {o.word_id for o in occs if o.word_id is not None}
+    covered_norms = svc.target_hit_norms({o.surface_norm for o in occs})
     highlights = [
         OccurrenceOut(
             id=o.id, word_id=o.word_id, surface_form=o.surface_form,
@@ -94,8 +99,26 @@ def get_article(article_id: int, db: Session = Depends(get_db)) -> ArticleDetail
             start_offset=o.start_offset, end_offset=o.end_offset,
             sentence_context=o.sentence_context, match_method=o.match_method,
             confidence=o.confidence, review_status=o.review_status,
+            # B+：规则匹配到目标词条 / 目标词屈折变性覆盖 → 属于目标词，前端加高亮样式。
+            # 未提供目标词表的通用 JSON 文章退化为全部确认词高亮（保持原有体验）。
+            is_target=bool(
+                not targets
+                or (o.word_id in target_word_ids)
+                or o.match_method == "target_inflection"
+            ),
         )
         for o in occs
+    ]
+    target_out = [
+        TargetOut(
+            id=t.id, word=t.word, surface_norm=t.surface_norm, word_id=t.word_id,
+            pos=t.pos, meaning=t.meaning,
+            hit=bool(
+                (t.word_id is not None and t.word_id in confirmed_word_ids)
+                or t.surface_norm in covered_norms
+            ),
+        )
+        for t in targets
     ]
     return ArticleDetail(
         id=a.id, no=a.no, title=a.title, topic=a.topic, difficulty=a.difficulty,
@@ -106,6 +129,7 @@ def get_article(article_id: int, db: Session = Depends(get_db)) -> ArticleDetail
         answer=a.answer_json or [],
         analysis=a.analysis_json or [],
         highlights=highlights,
+        targets=target_out,
         read_status=svc.read_status_for(db, article_id),
         publish_status=a.publish_status,
         **svc.article_stats(db, article_id),
@@ -167,12 +191,15 @@ def unpublish_article(article_id: int, db: Session = Depends(get_db)) -> dict[st
 def list_reviews(
     article_id: int | None = None,
     status: str = Query("pending"),
+    match_method: str | None = Query(None),  # 阶段 2：target_inflection=目标词屈折变形待确认
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> ReviewListOut:
     tenancy.require_admin()
     stmt = select(ReadingWordOccurrence).where(ReadingWordOccurrence.review_status == status)
+    if match_method:
+        stmt = stmt.where(ReadingWordOccurrence.match_method == match_method)
     if article_id is not None:
         stmt = stmt.where(ReadingWordOccurrence.article_id == article_id)
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
@@ -181,11 +208,17 @@ def list_reviews(
         .offset((page - 1) * size)
         .limit(size)
     ).scalars().all()
+    wids = {o.word_id for o in rows if o.word_id is not None}
+    word_map = (
+        {w.id: w.word for w in db.scalars(select(VocabWord).where(VocabWord.id.in_(wids))).all()}
+        if wids else {}
+    )
     items = [
         {
             "id": o.id,
             "article_id": o.article_id,
             "word_id": o.word_id,
+            "word": word_map.get(o.word_id) if o.word_id is not None else None,
             "surface_form": o.surface_form,
             "surface_norm": o.surface_norm,
             "sentence_context": o.sentence_context,
@@ -225,9 +258,14 @@ def review_occurrence(
     if payload.action == "confirm":
         if o.word_id is None:
             raise HTTPException(400, "该出现记录没有可确认的 word_id，请用 link 指定")
-        o.review_status = "confirmed"
-        o.match_method = "manual"
-        o.confidence = 1.0
+        if o.match_method == "target_inflection":
+            # 目标词屈折变形：保留 match_method 留痕，确认后仍按目标词高亮
+            o.review_status = "confirmed"
+            o.confidence = 1.0
+        else:
+            o.review_status = "confirmed"
+            o.match_method = "manual"
+            o.confidence = 1.0
     elif payload.action == "reject":
         o.word_id = None
         o.review_status = "rejected"
@@ -244,4 +282,9 @@ def review_occurrence(
         o.match_method = "manual"
         o.confidence = 1.0
     db.commit()
-    return {"id": o.id, "word_id": o.word_id, "review_status": o.review_status}
+    return {
+        "id": o.id,
+        "word_id": o.word_id,
+        "review_status": o.review_status,
+        "match_method": o.match_method,
+    }

@@ -5,7 +5,14 @@ from __future__ import annotations
 import pytest
 
 from app.core import tenancy
-from app.models import ReadingArticle, ReadingUserProgress, ReadingWordOccurrence, VocabBook, VocabWord
+from app.models import (
+    ReadingArticle,
+    ReadingArticleTarget,
+    ReadingUserProgress,
+    ReadingWordOccurrence,
+    VocabBook,
+    VocabWord,
+)
 from app.db.session import SessionLocal
 from app.services import reading_match as rm
 
@@ -22,7 +29,7 @@ def reading_book(client):
             for text, meaning in (
                 ("study", "学习"), ("go", "去"), ("student", "学生"),
                 ("answer", "答案"), ("question", "问题"), ("read", "阅读"),
-                ("happy", "快乐"), ("ability", "能力"),
+                ("happy", "快乐"), ("ability", "能力"), ("find", "找到"), ("found", "发现（分条）"),
             ):
                 w = VocabWord(book_id=book.id, word=text, word_norm=text, meaning=meaning)
                 db.add(w)
@@ -39,6 +46,7 @@ def reading_book(client):
                 _select(ReadingArticle.id).where(ReadingArticle.book_id == bid)
             ).all())
             if aids:
+                db.execute(_delete(ReadingArticleTarget).where(ReadingArticleTarget.article_id.in_(aids)))
                 db.execute(_delete(ReadingWordOccurrence).where(ReadingWordOccurrence.article_id.in_(aids)))
                 db.execute(_delete(ReadingUserProgress).where(ReadingUserProgress.article_id.in_(aids)))
                 db.execute(_delete(ReadingArticle).where(ReadingArticle.id.in_(aids)))
@@ -243,3 +251,200 @@ def test_review_link_and_reject(client, reading_book):
     assert r.status_code == 200 and r.json()["word_id"] is None
     detail = client.get(f"/api/reading/articles/{aid}").json()
     assert not any(h["surface_form"] == "able" for h in detail["highlights"])
+
+
+# ---------------------------------------------------------------- 阶段 2 B+：目标词高亮分层
+
+
+def test_is_inflection_and_target_override():
+    """目标词屈折变形覆盖：found→find / left→leave / lay→lie / toughest→tough。"""
+    index = {
+        "find": 1, "found": 2, "leave": 3, "left": 4, "lie": 5, "lay": 6,
+        "tough": 7, "leaf": 8, "answer": 9, "student": 10,
+    }
+    assert rm.is_inflection_of("found", "find")
+    assert rm.is_inflection_of("left", "leave")
+    assert rm.is_inflection_of("lay", "lie")
+    assert rm.is_inflection_of("toughest", "tough")
+    assert not rm.is_inflection_of("ability", "able")  # 派生词不算屈折变形
+
+    targets = [{"word": w} for w in ("find", "leave", "lie", "tough", "student")]
+    text = "She found the answer. He left and lay down. It was toughest. A student."
+    occs, report = rm.match_occurrences(
+        article_id=1, paragraphs=[text], index=index, targets=targets
+    )
+    by = {o.surface_form: o for o in occs}
+    for form, word_id in (("found", 1), ("left", 3), ("lay", 5), ("toughest", 7)):
+        o = by[form]
+        assert o.word_id == word_id
+        assert o.match_method == "target_inflection"
+        assert o.review_status == "auto" and o.candidates == []
+    # 普通目标词走精确匹配，不留 target_inflection
+    assert by["student"].word_id == 10 and by["student"].match_method == "exact"
+    assert report["target_count"] == 5 and report["target_hit_count"] == 5
+    assert report["target_missed_words"] == [] and report["target_inflection_count"] == 4
+    # 普通非目标词的匹配不受影响（answer 仍精确关联）
+    assert by["answer"].word_id == 9 and by["answer"].match_method == "exact"
+
+
+def test_target_inflection_ambiguous_or_missing_not_bound():
+    """歧义（同时是多个目标词的变形）或未收录词库的目标词不覆盖。"""
+    index = {"leaf": 1, "leave": 2}
+    occs, report = rm.match_occurrences(
+        article_id=1,
+        paragraphs=["The leaves fall."],
+        index=index,
+        targets=[{"word": "leaf"}, {"word": "leave"}],
+    )
+    o = next(x for x in occs if x.surface_form == "leaves")
+    assert o.word_id is None and o.review_status == "pending"
+    assert report["target_hit_count"] == 0
+    assert set(report["target_missed_words"]) == {"leaf", "leave"}
+
+    # 目标词不在词库：不产生关联，也不新建词
+    occs2, rep2 = rm.match_occurrences(
+        article_id=1,
+        paragraphs=["She found a treasure."],
+        index={"answer": 1},
+        targets=[{"word": "find"}],
+    )
+    assert all(o.word_id is None for o in occs2)
+    assert rep2["target_count"] == 1 and rep2["target_hit_count"] == 0
+    assert rep2["target_missed_words"] == ["find"]
+
+
+def test_target_highlight_layering_and_admin_confirm(client, reading_book):
+    bid, words = reading_book
+    raw = [{
+        "title": "Find the Answer",
+        "paragraphs": ["A student will find the answer. She found the question."],
+        "targets": [{"word": "find", "pos": "v.", "meaning": "找到"}],
+    }]
+    with tenancy.as_admin():
+        with SessionLocal() as db:
+            vocab_before = db.query(VocabWord).filter(VocabWord.book_id == bid).count()
+
+    imp = client.post("/api/reading/admin/import", json={
+        "book_id": bid, "articles": raw, "publish": True,
+    })
+    assert imp.status_code == 200, imp.text
+    impj = imp.json()
+    assert impj["created_count"] == 1 and impj["target_inflection_count"] == 1
+    aid = impj["created"][0]
+
+    # 目标词表写入新表；不新建/不修改词库
+    with tenancy.as_admin():
+        with SessionLocal() as db:
+            assert db.query(ReadingArticleTarget).filter(ReadingArticleTarget.article_id == aid).count() == 1
+            assert db.query(VocabWord).filter(VocabWord.book_id == bid).count() == vocab_before
+
+    detail = client.get(f"/api/reading/articles/{aid}").json()
+    assert detail["target_count"] == 1 and detail["target_hit_count"] == 1
+    assert len(detail["targets"]) == 1
+    t = detail["targets"][0]
+    assert t["word"] == "find" and t["pos"] == "v." and t["meaning"] == "找到"
+    assert t["word_id"] == words["find"] and t["hit"] is True
+
+    hl = {h["surface_form"]: h for h in detail["highlights"]}
+    # 目标词：原形精确命中 + 屈折变形覆盖，都标 is_target
+    assert hl["find"]["is_target"] is True and hl["find"]["match_method"] == "exact"
+    assert hl["found"]["is_target"] is True
+    assert hl["found"]["match_method"] == "target_inflection"
+    assert hl["found"]["word_id"] == words["find"]
+    # 其他考纲词：可点击但不属于目标词高亮
+    assert hl["student"]["is_target"] is False
+    assert hl["answer"]["is_target"] is False
+    assert hl["question"]["is_target"] is False
+
+    # 审核面板：目标词变形待确认列表
+    rev = client.get("/api/reading/admin/reviews?status=auto&match_method=target_inflection").json()
+    assert rev["total"] == 1
+    item = rev["items"][0]
+    assert item["surface_form"] == "found" and item["word"] == "find"
+    assert item["article_id"] == aid
+
+    # 一键确认：保留 target_inflection 留痕并转为 confirmed，高亮不变
+    ok = client.post(f"/api/reading/admin/occurrences/{item['id']}/review", json={"action": "confirm"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["review_status"] == "confirmed"
+    assert ok.json()["match_method"] == "target_inflection"
+    assert client.get(
+        "/api/reading/admin/reviews?status=auto&match_method=target_inflection"
+    ).json()["total"] == 0
+    detail2 = client.get(f"/api/reading/articles/{aid}").json()
+    hl2 = {h["surface_form"]: h for h in detail2["highlights"]}
+    assert hl2["found"]["is_target"] is True and hl2["found"]["review_status"] == "confirmed"
+
+    # 忽略该出现记录后不再高亮，但目标词仍可通过原形 find 命中
+    rej = client.post(f"/api/reading/admin/occurrences/{item['id']}/review", json={"action": "reject"})
+    assert rej.status_code == 200
+    detail3 = client.get(f"/api/reading/articles/{aid}").json()
+    hl3 = {h["surface_form"]: h for h in detail3["highlights"]}
+    assert "found" not in hl3 and hl3["find"]["is_target"] is True
+
+
+def test_no_targets_falls_back_to_all_highlights(client, reading_book):
+    """通用 JSON 文章没有目标词表时，退化为全部确认词高亮（保持原有体验）。"""
+    bid, _ = reading_book
+    raw = [{"title": "No Targets", "paragraphs": ["A student will study."]}]
+    imp = client.post("/api/reading/admin/import", json={
+        "book_id": bid, "articles": raw, "publish": True,
+    })
+    aid = imp.json()["created"][0]
+    detail = client.get(f"/api/reading/articles/{aid}").json()
+    assert detail["target_count"] == 0 and detail["targets"] == []
+    assert detail["highlights"] and all(h["is_target"] is True for h in detail["highlights"])
+
+
+def test_reading_admin_endpoints_forbidden_for_normal_user(monkeypatch):
+    """越权：普通账号不能访问管理端导入/审核/目标词变形确认；未登录访问管理端 401。"""
+    import uuid
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import delete as _delete
+
+    from app.core.config import settings
+    from app.main import app
+    from app.models import User, UserConfig
+    from app.services import accounts
+
+    monkeypatch.setattr(settings, "auth_disabled", False)
+    suffix = uuid.uuid4().hex[:8]
+    admin_name, alice_name = f"radmin_{suffix}", f"ralice_{suffix}"
+    uid_list: list[int] = []
+    try:
+        with tenancy.as_admin():
+            with SessionLocal() as db:
+                admin_u = accounts.create_user(db, admin_name, "Passw0rd!2027", role="admin")
+                alice_u = accounts.create_user(db, alice_name, "Passw0rd!2027", role="user")
+                uid_list = [admin_u.id, alice_u.id]
+
+        with TestClient(app) as admin, TestClient(app) as alice, TestClient(app) as anon:
+            assert admin.post("/api/auth/login", json={"username": admin_name, "password": "Passw0rd!2027"}).status_code == 200
+            assert alice.post("/api/auth/login", json={"username": alice_name, "password": "Passw0rd!2027"}).status_code == 200
+
+            # 普通账号：管理端全部 403
+            assert alice.post("/api/reading/admin/preview", json={"articles": []}).status_code == 403
+            assert alice.post("/api/reading/admin/import", json={"articles": []}).status_code == 403
+            assert alice.get("/api/reading/admin/articles").status_code == 403
+            assert alice.get("/api/reading/admin/reviews").status_code == 403
+            assert alice.get("/api/reading/admin/reviews?status=auto&match_method=target_inflection").status_code == 403
+            assert alice.post("/api/reading/admin/occurrences/1/review", json={"action": "confirm"}).status_code == 403
+            assert alice.post("/api/reading/admin/articles/1/publish").status_code == 403
+            # 普通账号可读用户端列表
+            assert alice.get("/api/reading/articles").status_code == 200
+
+            # 未登录访问管理端 401
+            assert anon.get("/api/reading/admin/reviews").status_code == 401
+            assert anon.post("/api/reading/admin/preview", json={"articles": []}).status_code == 401
+
+            # 管理员可访问管理端审核列表（含目标词变形过滤）
+            r = admin.get("/api/reading/admin/reviews?status=auto&match_method=target_inflection")
+            assert r.status_code == 200 and "items" in r.json()
+    finally:
+        with tenancy.as_admin():
+            with SessionLocal() as db:
+                if uid_list:
+                    db.execute(_delete(UserConfig).where(UserConfig.user_id.in_(uid_list)))
+                    db.execute(_delete(User).where(User.id.in_(uid_list)))
+                    db.commit()

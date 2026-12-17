@@ -68,25 +68,51 @@ def _target_check(
     index: dict[str, int],
     wid2word: dict[int, str],
 ) -> dict[str, Any]:
-    """把训练册自带的目标词表与本地匹配结果交叉核验（只读）。"""
-    occs, _ = rm.match_occurrences(
-        article_id=-1, paragraphs=parsed.paragraphs, index=index
+    """把训练册自带的目标词表与本地匹配结果交叉核验（只读，阶段 2 B+ 口径）。
+
+    目标词命中含「目标词原形 + 唯一屈折变形覆盖」（found→find 等）；
+    后者会列出 `inflections` 供管理员在审核面板一键确认。
+    """
+    occs, report = rm.match_occurrences(
+        article_id=-1,
+        paragraphs=parsed.paragraphs,
+        index=index,
+        targets=parsed.target_words,
     )
-    confirmed_bases = {
-        wid2word[o.word_id] for o in occs if o.review_status == "auto" and o.word_id
-    }
-    pending_bases = {
-        wid2word[o.word_id] for o in occs if o.review_status == "pending" and o.word_id
-    }
-    target_norms = [t["word"].strip().lower() for t in parsed.target_words]
-    missed = [w for w in target_norms if w not in confirmed_bases]
-    pending_missed = [w for w in missed if w in pending_bases]
+    norm2word = {rm.normalize_target_word(t["word"]): t["word"] for t in parsed.target_words}
+    target_ids = {index[n] for n in norm2word if n in index}
+    target_occ = sum(
+        1
+        for o in occs
+        if o.review_status in ("auto", "confirmed")
+        and (o.word_id in target_ids or o.match_method == "target_inflection")
+    )
+    inflections: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for o in occs:
+        if o.match_method != "target_inflection":
+            continue
+        base = wid2word.get(o.word_id) if o.word_id is not None else None
+        key = (o.surface_norm, base or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        inflections.append({
+            "surface_form": o.surface_form,
+            "surface_norm": o.surface_norm,
+            "target_word": norm2word.get(base or "", base or ""),
+            "target_word_id": o.word_id,
+            "target_norm": base,
+            "sentence_context": o.sentence_context[:160],
+        })
     return {
-        "target_total": len(target_norms),
-        "confirmed_count": len(target_norms) - len(missed),
-        "missed_count": len(missed),
-        "missed_words": missed,
-        "pending_words": pending_missed,
+        "target_total": report["target_count"],
+        "confirmed_count": report["target_hit_count"],
+        "missed_count": len(report["target_missed_words"]),
+        "missed_words": report["target_missed_words"],
+        "target_occurrence_count": target_occ,
+        "inflection_count": report["target_inflection_count"],
+        "inflections": inflections,
     }
 
 
@@ -130,16 +156,32 @@ def _write_markdown(path: str, report: dict[str, Any]) -> None:
         f"待审 {report['total_pending_count']} 次，未匹配 {report['total_unmatched_count']} 次"
     )
     lines.append(f"- 平均覆盖率：{report['average_coverage'] * 100:.1f}%")
-    lines.append(f"- 平均高亮密度：{report.get('highlight_density', 0) * 100:.1f}%（确认出现 / 词元）")
+    lines.append(
+        f"- 平均考纲词可点密度：{report.get('highlight_density', 0) * 100:.1f}%（确认出现 / 词元）"
+    )
+    lines.append(
+        f"- 平均目标词高亮密度：{report.get('target_highlight_density', 0) * 100:.1f}%（目标词确认出现 / 词元）"
+    )
     lines.append("")
     if report.get("target_check_summary"):
         tc = report["target_check_summary"]
-        lines.append("## 目标词交叉核验")
+        lines.append("## 目标词交叉核验（B+：目标词原形 + 唯一屈折变形）")
         lines.append("")
+        inf_distinct = len(report.get("target_inflections", []))
         lines.append(
-            f"训练册目标词共 {tc['target_total']} 条，自动高亮命中 {tc['confirmed_count']} 条，"
-            f"未自动命中 {tc['missed_count']} 条。"
+            f"训练册目标词共 {tc['target_total']} 条，目标词命中（可高亮）{tc['confirmed_count']} 条，"
+            f"未命中 {tc['missed_count']} 条；其中屈折变形覆盖 {tc.get('inflection_count', 0)} 次出现"
+            f"（去重 {inf_distinct} 个词形，待管理员确认）。"
         )
+        lines.append("")
+    if report.get("target_inflections"):
+        lines.append("## 目标词屈折变形待确认（审核面板「目标词变形」页签）")
+        lines.append("")
+        lines.append("| 篇号 | 文中词形 | 关联目标词 | 上下文 |")
+        lines.append("|---|---|---|---|")
+        for it in report["target_inflections"]:
+            ctx = str(it.get("sentence_context") or "").replace("|", "\\|")
+            lines.append(f"| {it.get('no', '')} | {it['surface_form']} | {it['target_word']} | {ctx} |")
         lines.append("")
     if report.get("warnings"):
         lines.append("## 结构提示")
@@ -149,7 +191,7 @@ def _write_markdown(path: str, report: dict[str, Any]) -> None:
         lines.append("")
     lines.append("## 各篇匹配结果")
     lines.append("")
-    lines.append("| 篇号 | 标题 | 词元 | 确认词 | 确认出现 | 待审 | 未匹配 | 覆盖率 | 目标词命中 | 平均高亮密度 |")
+    lines.append("| 篇号 | 标题 | 词元 | 考纲词 | 可点出现 | 待审 | 未匹配 | 覆盖率 | 目标词命中 | 目标词高亮密度 |")
     lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for it in report["items"]:
         if it.get("error"):
@@ -157,9 +199,9 @@ def _write_markdown(path: str, report: dict[str, Any]) -> None:
             continue
         r = it["match_report"]
         tc = it.get("target_check") or {}
-        density = (
-            r["confirmed_occurrence_count"] / r["token_total"]
-            if r["token_total"]
+        target_density = (
+            tc["target_occurrence_count"] / r["token_total"]
+            if r["token_total"] and tc.get("target_occurrence_count") is not None
             else 0
         )
         lines.append(
@@ -167,7 +209,7 @@ def _write_markdown(path: str, report: dict[str, Any]) -> None:
             f"{r['confirmed_word_count']} | {r['confirmed_occurrence_count']} | "
             f"{r['pending_count']} | {r['unmatched_count']} | "
             f"{r['coverage'] * 100:.1f}% | "
-            f"{tc.get('confirmed_count', '')}/{tc.get('target_total', '')} | {density * 100:.1f}% |"
+            f"{tc.get('confirmed_count', '')}/{tc.get('target_total', '')} | {target_density * 100:.1f}% |"
         )
     lines.append("")
     ag = report.get("aggregate", {})
@@ -191,11 +233,10 @@ def _write_markdown(path: str, report: dict[str, Any]) -> None:
         if (it.get("target_check") or {}).get("missed_count")
     ]
     if missing:
-        lines.append("## 目标词未自动命中明细")
+        lines.append("## 目标词未命中明细")
         lines.append("")
         for no, tc in missing:
-            extra = f"（候选待审：{', '.join(tc['pending_words'])}）" if tc["pending_words"] else ""
-            lines.append(f"- 第 {no} 篇：{', '.join(tc['missed_words'])} {extra}")
+            lines.append(f"- 第 {no} 篇：{', '.join(tc['missed_words'])}")
         lines.append("")
     lines.append(f"> {report['warning']}")
     lines.append("")
@@ -296,12 +337,18 @@ def main() -> int:
     }
 
     target_summary: dict[str, int] | None = None
+    target_inflections: list[dict[str, Any]] = []
     if structure:
         target_summary = {
             "target_total": sum(s["target_check"]["target_total"] for s in structure),
             "confirmed_count": sum(s["target_check"]["confirmed_count"] for s in structure),
             "missed_count": sum(s["target_check"]["missed_count"] for s in structure),
+            "target_occurrence_count": sum(s["target_check"]["target_occurrence_count"] for s in structure),
+            "inflection_count": sum(s["target_check"]["inflection_count"] for s in structure),
         }
+        for s in structure:
+            for inf in s["target_check"]["inflections"]:
+                target_inflections.append({"no": s["no"], **inf})
 
     report: dict[str, Any] = {
         "source": {
@@ -321,7 +368,12 @@ def main() -> int:
         "total_token_count": total_tokens,
         "average_coverage": round(avg_cov, 4),
         "highlight_density": round(total_confirmed_occ / total_tokens, 4) if total_tokens else 0.0,
+        "target_highlight_density": (
+            round(target_summary["target_occurrence_count"] / total_tokens, 4)
+            if total_tokens and target_summary else 0.0
+        ),
         "target_check_summary": target_summary,
+        "target_inflections": target_inflections,
         "warnings": [
             {"no": s["no"], "title": s["title"], "warnings": s["warnings"]}
             for s in structure

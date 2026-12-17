@@ -14,6 +14,10 @@
   --ok: #0f8a5f;
   --warn: #c07a12;
   --danger: #d44c47;
+  --reading-target-bg: #fff6db;
+  --reading-target-bg-hover: #ffedb8;
+  --reading-target-line: #d9a94e;
+  --reading-gloss-hover: rgba(47, 52, 55, 0.07);
   color-scheme: light;
 }
 
@@ -29,6 +33,10 @@
   --ok: #4dab9a;
   --warn: #cb912f;
   --danger: #e06c60;
+  --reading-target-bg: rgba(203, 145, 47, 0.18);
+  --reading-target-bg-hover: rgba(203, 145, 47, 0.32);
+  --reading-target-line: #cb912f;
+  --reading-gloss-hover: rgba(233, 233, 231, 0.09);
   color-scheme: dark;
 }
 
@@ -186,11 +194,18 @@ button {
   font-size: 13px;
 }
 
-/* 英语阅读训练：正文中的考纲词高亮，点击查词 */
+/* 英语阅读训练（B+）：本篇目标词淡色高亮；其他考纲词无静态样式、悬停浅底、可点击查词 */
 .reading-word {
-  @apply cursor-pointer rounded-sm border-0 border-b border-dashed border-brand px-0.5 py-0 text-inherit transition-colors;
-  background-color: var(--brand-soft);
+  @apply cursor-pointer rounded-sm border-0 border-b border-dashed px-0.5 py-0 text-inherit transition-colors;
+  border-color: var(--reading-target-line);
+  background-color: var(--reading-target-bg);
 }
 .reading-word:hover {
-  @apply bg-brandsoft;
+  background-color: var(--reading-target-bg-hover);
+}
+.reading-gloss {
+  @apply cursor-pointer rounded-sm border-0 bg-transparent px-0 py-0 text-inherit transition-colors;
+}
+.reading-gloss:hover {
+  background-color: var(--reading-gloss-hover);
 }

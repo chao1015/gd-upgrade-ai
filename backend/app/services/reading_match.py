@@ -26,6 +26,8 @@ _NON_PLURAL_S = {
     "mathematics", "maths", "its", "this", "his", "was", "is", "has", "less",
     "progress", "success", "address", "unless", "across", "always", "perhaps",
     "us", "yes", "plus", "minus", "bus", "status",
+    # 名词性物主代词不是复数（hers≠her 的复数）
+    "hers", "ours", "yours", "theirs",
 }
 
 # 常见缩写/所有格：直接归到词元原形
@@ -345,6 +347,184 @@ def build_index(words: Iterable[Any]) -> dict[str, int]:
     return {w.word_norm: w.id for w in words}
 
 
+def normalize_target_word(word: str) -> str:
+    """目标词归一化：小写 + 空白折叠（不做缩写/所有格剥离，保留连字符与点号）。"""
+    return re.sub(r"\s+", " ", str(word or "").strip().lower())
+
+
+def inflection_bases(surface_norm: str) -> list[str]:
+    """保守屈折变形原形：只收不规则变化/复数/-ing/-ed/最高级 -est。
+
+    刻意排除 -er/-ly 等派生/施事名词（teacher→teach、owner→own、poster→post 属派生，
+    不是屈折变形），并排除 feed→fee 这类两字母 e 结尾词干加 -ed 的伪还原，
+    保证「目标词屈折覆盖」只放行真实变形（found→find、left→leave、lay→lie、toughest→tough）。
+    """
+    bases: list[str] = []
+    n = surface_norm
+    if not n:
+        return bases
+    if n in _IRREGULAR:
+        bases.append(_IRREGULAR[n])
+    if n in _IRREGULAR_NOUNS:
+        bases.append(_IRREGULAR_NOUNS[n])
+
+    if n.endswith("s") and not n.endswith("ss") and n not in _NON_PLURAL_S:
+        if n.endswith("ies") and len(n) > 3:
+            bases.append(n[:-1])  # calories -> calorie / lies -> lie
+            bases.append(n[:-3] + "y")  # studies -> study
+        elif n.endswith("ves") and len(n) > 3:
+            bases.append(n[:-1])  # gloves -> glove / leaves -> leave
+            bases.append(n[:-3] + "f")  # leaves -> leaf / wolves -> wolf
+            bases.append(n[:-3] + "fe")  # knives -> knife
+        elif n.endswith(("ches", "shes", "xes", "zes", "sses")) and len(n) > 3:
+            bases.append(n[:-2])
+        elif n.endswith("es") and len(n) > 3:
+            bases.append(n[:-1])
+            base2 = n[:-2]
+            if base2.endswith(("s", "x", "z", "ch", "sh", "o")):
+                bases.append(base2)
+        else:
+            bases.append(n[:-1])
+
+    if n.endswith("ing") and len(n) > 4:
+        stem = n[:-3]
+        if _is_single_syllable_cvc(stem):
+            bases.append(stem + "e")
+        else:
+            bases.append(stem)
+            bases.append(stem + "e")
+        if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] not in "aeiou":
+            bases.append(stem[:-1])
+    elif n.endswith("ed") and len(n) > 3:
+        stem = n[:-2]
+        if _is_single_syllable_cvc(stem):
+            bases.append(stem + "e")
+        else:
+            bases.append(stem)
+            if not (len(stem) <= 2 and stem.endswith("e")):
+                bases.append(stem + "e")  # 排除 feed→fee / seed→see
+        if stem.endswith("i"):
+            bases.append(stem[:-1] + "y")
+        if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] not in "aeiou":
+            bases.append(stem[:-1])
+
+    if n.endswith("iest") and len(n) > 6:
+        bases.append(n[:-4] + "y")  # happiest -> happy
+    elif n.endswith("est") and len(n) > 5:
+        b = n[:-3]
+        if len(b) >= 3:
+            bases.append(b)  # toughest -> tough
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for b in bases:
+        if b and b != n and b not in seen:
+            seen.add(b)
+            out.append(b)
+    return out
+
+
+def is_inflection_of(surface_norm: str, base_norm: str) -> bool:
+    """判断 surface_norm 是否可视为 base_norm 的屈折变形（含原形相等）。
+
+    仅用于「目标词命中」的受限覆盖：只有当文章目标词表明确列出 base_norm
+    且该词形唯一对应一个目标词时才放行，并留 match_method=target_inflection
+    供管理员一键确认，不改变普通匹配规则。
+    """
+    if not surface_norm or not base_norm:
+        return False
+    if surface_norm == base_norm:
+        return True
+    return base_norm in inflection_bases(surface_norm)
+
+
+def apply_target_matches(
+    occurrences: list[Occurrence],
+    targets: list[Any] | None,
+    index: dict[str, int],
+) -> dict[str, Any]:
+    """目标词命中（B+）：把目标词原形与文中屈折变形关联到目标词条。
+
+    targets 支持 [{"word": ...}, ...] 或 [str, ...]。规则：
+    1. 出现记录已按精确/规则关联到某个目标词 word_id，或词形与目标词原形一致 → 命中；
+    2. 否则若词形是且仅是某一个目标词的屈折变形（如 found 对 find、left 对 leave、
+       lay 对 lie、toughest 对 tough），且目标词能解析到词库 id → 覆盖关联到目标词，
+       match_method=target_inflection、review_status=auto（允许高亮），留待管理员确认；
+    3. 多目标歧义、已拒绝记录、目标词未收录词库 → 不覆盖。
+
+    返回 {"target_count", "target_hit_count", "missed_words", "inflection_count"}。
+    """
+    norms: list[str] = []
+    seen: set[str] = set()
+    for t in targets or []:
+        if isinstance(t, dict):
+            raw = t.get("word") or t.get("target") or t.get("target_word") or ""
+        else:
+            raw = t
+        norm = normalize_target_word(raw)
+        if norm and norm not in seen:
+            seen.add(norm)
+            norms.append(norm)
+    if not norms:
+        return {"target_count": 0, "target_hit_count": 0, "missed_words": [], "inflection_count": 0}
+
+    tid_by_norm: dict[str, int | None] = {n: index.get(n) for n in norms}
+    norm_by_tid: dict[int, str] = {}
+    for n, tid in tid_by_norm.items():
+        if tid is not None and tid not in norm_by_tid:
+            norm_by_tid[tid] = n
+
+    hits: set[str] = set()
+    # 1) 已关联到目标词条，或词形即目标词原形
+    for o in occurrences:
+        if o.review_status not in ("auto", "confirmed"):
+            continue
+        if o.word_id is not None and o.word_id in norm_by_tid:
+            hits.add(norm_by_tid[o.word_id])
+        elif o.surface_norm in seen:
+            hits.add(o.surface_norm)
+
+    # 2) 目标词屈折变性覆盖：唯一目标词候选才覆盖，供管理员一键确认
+    inflection_count = 0
+    for o in occurrences:
+        if o.review_status == "rejected":
+            continue
+        # 该词形可作为哪些目标词的屈折变形（不含词形本身即目标词原形的情况）
+        base_norms = [
+            n for n in norms
+            if n != o.surface_norm and tid_by_norm[n] is not None
+            and is_inflection_of(o.surface_norm, n)
+        ]
+        if len(base_norms) != 1:
+            continue
+        tn = base_norms[0]
+        tid = tid_by_norm[tn]
+        assert tid is not None
+        if o.word_id == tid and o.review_status in ("auto", "confirmed"):
+            hits.add(tn)  # 已按规则/精确关联到目标词（如 finds→find）
+            continue
+        if o.review_status not in ("auto", "confirmed", "pending"):
+            continue
+        o.word_id = tid
+        o.match_method = "target_inflection"
+        o.confidence = max(o.confidence, 0.85)
+        o.review_status = "auto"
+        o.candidates = []
+        hits.add(tn)
+        # 词形本身也是另一个目标词原形（第33篇 left/lay 同时是目标词）：surface 命中仍保留
+        if o.surface_norm in seen:
+            hits.add(o.surface_norm)
+        inflection_count += 1
+
+    missed = [n for n in norms if n not in hits]
+    return {
+        "target_count": len(norms),
+        "target_hit_count": len(hits),
+        "missed_words": missed,
+        "inflection_count": inflection_count,
+    }
+
+
 def _phrase_patterns(index: dict[str, int]) -> list[tuple[str, re.Pattern[str]]]:
     """词库中的连字符/点号/空格词条（co-worker、a.m.、information technology 等）。
 
@@ -391,8 +571,13 @@ def match_occurrences(
     article_id: int,
     paragraphs: list[str],
     index: dict[str, int],
+    targets: list[Any] | None = None,
 ) -> tuple[list[Occurrence], dict[str, Any]]:
-    """返回 (出现记录列表, 匹配报告摘要)。index 为 book_id 限定后的词表索引。"""
+    """返回 (出现记录列表, 匹配报告摘要)。index 为 book_id 限定后的词表索引。
+
+    targets 为文章目标词表（阶段 2 B+）：传入时额外做目标词命中判定，
+    并按目标词唯一屈折变形做受限覆盖（见 apply_target_matches）。
+    """
     tokens_by_para = tokenize(paragraphs)
     patterns = _phrase_patterns(index)
     phrases_by_para = _phrase_matches(paragraphs, patterns) if patterns else [[] for _ in paragraphs]
@@ -469,6 +654,10 @@ def match_occurrences(
                 )
             )
 
+    target_stats = apply_target_matches(occurrences, targets, index) if targets else {
+        "target_count": 0, "target_hit_count": 0, "missed_words": [], "inflection_count": 0,
+    }
+
     confirmed_ids = {o.word_id for o in occurrences if o.word_id and o.review_status == "auto"}
     pending = [o for o in occurrences if o.review_status == "pending"]
     unmatched = [o for o in occurrences if o.review_status == "none"]
@@ -483,6 +672,10 @@ def match_occurrences(
         if (confirmed_ids or unmatched) else 0.0,
         "pending_count": len(pending),
         "unmatched_count": len(unmatched),
+        "target_count": target_stats["target_count"],
+        "target_hit_count": target_stats["target_hit_count"],
+        "target_missed_words": target_stats["missed_words"],
+        "target_inflection_count": target_stats["inflection_count"],
         "unmatched_words": [
             {"surface_norm": w, "count": c}
             for w, c in surface_counter.most_common()

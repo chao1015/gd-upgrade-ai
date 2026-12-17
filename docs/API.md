@@ -342,30 +342,31 @@
 - 质量统计口径：严格正确率与题级全对率是二项比例（Wilson 95%，样本 <30 标注仅供参考）；加权得分 `(correct+0.5×partial)/denom` 只报点估计 `{n,score}`，**不配区间**、不与严格正确率混算；修订率只统计 AI 有输出的题，缺失单列。
 - 官方统计口径（`official_stats_query`）：`questions.paper_id` 非空、`source_type='official'`、`is_active=1`、`owner_id IS NULL`、试卷 `paper_kind='official'` + `publish_status='published'` + 未归档未软删 + 版权允许、且存在 `approved` 候选（`answer_origin ∈ {official, manual}`）；试点卷、mock/ai_generated 卷、存量未标注题、`inferred` 全部排除。
 
-## 18. 英语阅读训练 `/api/reading`（阶段 1，11）
+## 18. 英语阅读训练 `/api/reading`（阶段 1 十一端点 + 阶段 2 B+ 字段扩展）
 
 **用户端**
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/reading/articles` | 已发布文章列表（编号/标题/主题/难度/考纲词数/出现数/阅读状态） |
-| GET | `/reading/articles/{id}` | 文章详情：段落 + 高亮（仅 auto/confirmed）+ 翻译/题目/答案/解析（只读）+ 阅读状态 |
+| GET | `/reading/articles` | 已发布文章列表（编号/标题/主题/难度/目标词命中/考纲词数/出现数/阅读状态） |
+| GET | `/reading/articles/{id}` | 文章详情：段落 + 高亮（仅 auto/confirmed，含 `is_target` 分层）+ 目标词表 `targets[]`（含 `hit`）+ 翻译/题目/答案/解析（只读）+ 阅读状态 |
 | POST | `/reading/articles/{id}/read-status` | 标记阅读状态（unread/reading/read） |
 
 **管理端（需管理员）**
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| POST | `/reading/admin/preview` | 导入预览：归一化 + 本地匹配 + 查重报告（不写库） |
-| POST | `/reading/admin/import` | 确认导入：只写 reading_* 新表；重复指纹跳过 |
+| POST | `/reading/admin/preview` | 导入预览：归一化 + 本地目标词/词形匹配 + 查重报告（不写库） |
+| POST | `/reading/admin/import` | 确认导入：只写 reading_* 4 张表；重复指纹跳过；返回 `target_inflection_count` |
 | GET | `/reading/admin/articles` | 全部文章（含草稿/下架） |
 | POST | `/reading/admin/articles/{id}/publish` | 发布（用户端可见） |
 | POST | `/reading/admin/articles/{id}/unpublish` | 下架 |
-| GET | `/reading/admin/reviews` | 待审核出现记录（`?status=pending/none&article_id=`） |
+| GET | `/reading/admin/reviews` | 待审核出现记录（`?status=pending/none/auto&article_id=&match_method=target_inflection`；阶段 2 支持目标词变形待确认过滤并返回关联 `word`） |
 | GET | `/reading/admin/unmatched-highfreq` | 未匹配词按归一化词形聚合（仅审核，不存释义） |
-| POST | `/reading/admin/occurrences/{id}/review` | 审核出现：`confirm`/`reject`/`link`（link 需 word_id） |
+| POST | `/reading/admin/occurrences/{id}/review` | 审核出现：`confirm`/`reject`/`link`（link 需 word_id；`target_inflection` 确认后保留 `match_method` 留痕） |
 
 - 匹配只用本地规则（归一化 + 复数/时态/不规则 + 派生词低置信），不调 AI；按 `(book_id, word_norm)` 查词库，不强绑派生词。
+- 阶段 2 B+ 目标词：详情返回 `target_count / targets / target_hit_count`。命中口径=目标词词条已确认关联，或已确认出现的词形等于目标词/其保守屈折变形（不规则、复数、`-ing/-ed`、最高级 `-est`；排除 `-er/-ly` 派生与物主代词）。屈折覆盖记录 `match_method=target_inflection`，由「目标词变形」页签一键确认或忽略。
 - 覆盖考纲词数=已确认关联的去重 `word_id`；总出现数=已确认出现记录数；未匹配/待审核单列。
-- 高亮仅 `word_id` 非空且 `review_status ∈ {auto, confirmed}`；pending/rejected/none 不高亮。
+- 高亮仅 `word_id` 非空且 `review_status ∈ {auto, confirmed}`；pending/rejected/none 不高亮。前端仅对 `is_target=true` 加淡色高亮样式，其他考纲词无静态样式但可点击查词（无目标词表的文章全部 `is_target=true`）。
 - 点击查词走 `GET /vocab/words/{id}`；弹窗复用收藏/错词本/立即练三个现有接口，错词本只传 `book_id`+`word_id`。
 
 ## 19. 接口核对方法

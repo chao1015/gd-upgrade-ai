@@ -89,6 +89,12 @@ def test_parse_book_docx_format(tmp_path):
     assert raw["no"] == "01" and raw["title"] == "A Test Passage"
     assert raw["paragraphs"] == p.paragraphs and raw["answer"] == p.answers
     assert raw["analysis"] == p.analysis and raw["questions"] == p.questions
+    # 阶段 2：目标词表随文章输出（供 reading_article_targets 入库）
+    assert raw["targets"] == [
+        {"word": "study", "pos": "v.", "meaning": "学习"},
+        {"word": "student", "pos": "n.", "meaning": "学生"},
+        {"word": "adorable", "pos": "", "meaning": "可爱的"},
+    ]
 
 
 def test_parse_book_rejects_non_book_docx(tmp_path):

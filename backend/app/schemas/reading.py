@@ -16,6 +16,8 @@ class ArticleListItem(BaseModel):
     occurrence_count: int = 0
     pending_count: int = 0
     unmatched_count: int = 0
+    target_count: int = 0  # 本篇目标词总数
+    target_hit_count: int = 0  # 已确认高亮（命中）的目标词数
     read_status: str = "unread"
     publish_status: str = "draft"
 
@@ -32,6 +34,17 @@ class OccurrenceOut(BaseModel):
     match_method: str
     confidence: float
     review_status: str
+    is_target: bool = False  # B+：是否属于本篇目标词（前端仅对其加高亮样式）
+
+
+class TargetOut(BaseModel):
+    id: int
+    word: str
+    surface_norm: str
+    word_id: int | None = None
+    pos: str | None = None
+    meaning: str | None = None
+    hit: bool = False  # 是否已在正文中确认命中（可高亮）
 
 
 class ArticleDetail(BaseModel):
@@ -46,12 +59,15 @@ class ArticleDetail(BaseModel):
     questions: list[Any] = []
     answer: list[Any] = []
     analysis: list[Any] = []
-    # 高亮数据：仅 auto/confirmed 且 word_id 非空
+    # 高亮数据：仅 auto/confirmed 且 word_id 非空；is_target 区分目标词与其他考纲词
     highlights: list[OccurrenceOut]
+    targets: list[TargetOut] = []
     confirmed_word_count: int = 0
     occurrence_count: int = 0
     pending_count: int = 0
     unmatched_count: int = 0
+    target_count: int = 0
+    target_hit_count: int = 0
     read_status: str = "unread"
     publish_status: str = "draft"
 

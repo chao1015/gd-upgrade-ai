@@ -10,6 +10,8 @@ export interface ArticleListItem {
   occurrence_count: number
   pending_count: number
   unmatched_count: number
+  target_count: number
+  target_hit_count: number
   read_status: 'unread' | 'reading' | 'read'
   publish_status: string
 }
@@ -26,6 +28,18 @@ export interface Highlight {
   match_method: string
   confidence: number
   review_status: string
+  /** B+：是否属于本篇目标词（仅目标词加高亮样式，其余考纲词无样式但可点击查词） */
+  is_target: boolean
+}
+
+export interface TargetWord {
+  id: number
+  word: string
+  surface_norm: string
+  word_id: number | null
+  pos: string | null
+  meaning: string | null
+  hit: boolean
 }
 
 export interface ArticleDetail {
@@ -41,10 +55,13 @@ export interface ArticleDetail {
   answer: unknown[]
   analysis: unknown[]
   highlights: Highlight[]
+  targets: TargetWord[]
   confirmed_word_count: number
   occurrence_count: number
   pending_count: number
   unmatched_count: number
+  target_count: number
+  target_hit_count: number
   read_status: 'unread' | 'reading' | 'read'
   publish_status: string
 }
@@ -56,6 +73,10 @@ export interface MatchReport {
   coverage: number
   pending_count: number
   unmatched_count: number
+  target_count?: number
+  target_hit_count?: number
+  target_missed_words?: string[]
+  target_inflection_count?: number
   unmatched_words: { surface_norm: string; count: number }[]
   low_confidence_words: { surface_norm: string; candidates: number[]; count: number }[]
 }
@@ -68,6 +89,7 @@ export interface PreviewItem {
   duplicate?: boolean
   word_count?: number
   match_report?: MatchReport
+  targets?: { word: string; pos: string; meaning: string }[]
   sample_highlights?: { surface_form: string; word_id: number | null; review_status: string }[]
 }
 
@@ -98,13 +120,16 @@ export const readingApi = {
         occurrence_count: number
         confirmed_count: number
         pending_count: number
+        target_inflection_count?: number
       }>('/reading/admin/import', { book_id: bookId, articles, publish }),
     publish: (id: number) => api.post(`/reading/admin/articles/${id}/publish`),
     unpublish: (id: number) => api.post(`/reading/admin/articles/${id}/unpublish`),
-    reviews: (status: string, articleId?: number) =>
-      api.get<{ items: unknown[]; total: number }>(
-        `/reading/admin/reviews?status=${status}${articleId ? `&article_id=${articleId}` : ''}`,
-      ),
+    reviews: (status: string, articleId?: number, matchMethod?: string) => {
+      const qs = new URLSearchParams({ status })
+      if (articleId) qs.set('article_id', String(articleId))
+      if (matchMethod) qs.set('match_method', matchMethod)
+      return api.get<{ items: unknown[]; total: number }>(`/reading/admin/reviews?${qs.toString()}`)
+    },
     unmatchedHighfreq: () =>
       api.get<{ items: { surface_norm: string; count: number }[] }>('/reading/admin/unmatched-highfreq'),
     review: (occId: number, action: 'confirm' | 'reject' | 'link', wordId?: number) =>

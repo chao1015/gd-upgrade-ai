@@ -1,7 +1,9 @@
-"""英语阅读训练：文章 / 文章单词出现 / 用户阅读进度。
+"""英语阅读训练：文章 / 目标词 / 文章单词出现 / 用户阅读进度。
 
-只新增三张表，不修改 vocab_words / vocab_progress / vocab_mistakes 等任何现有表。
+只新增 reading_* 表，不修改 vocab_words / vocab_progress / vocab_mistakes 等任何现有表。
 - reading_articles：共享内容（SharedMixin），管理员导入的全局文章所有账号可见。
+- reading_article_targets：阶段 2 新增，本篇目标词表（来自训练册 03 节），只存关联与展示信息，
+  不复制释义到词库；word_id 指向现有 vocab_words.id（未收录则为空）。
 - reading_word_occurrences：文章从属表，通过 article_id 受文章可见性约束，不带归属列。
   word_id 指向现有 vocab_words.id，绝不复制单词/释义。未匹配词 word_id 为空，仅存归一化词形供审核。
 - reading_user_progress：个人阅读状态（OwnedMixin），按账号隔离。
@@ -59,6 +61,34 @@ class ReadingArticle(SharedMixin, Base):
     __table_args__ = (
         UniqueConstraint("content_fingerprint", name="uq_reading_article_fingerprint"),
         Index("idx_reading_article_book", "book_id", "publish_status"),
+    )
+
+
+class ReadingArticleTarget(Base):
+    """本篇目标词（阶段 2 B+）：用于区分「目标词高亮」与「其他考纲词可点击查词」。
+
+    只存目标词原形、词性、训练册释义与词库关联；不写入 vocab_words。
+    """
+
+    __tablename__ = "reading_article_targets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    article_id: Mapped[int] = mapped_column(
+        ForeignKey("reading_articles.id", ondelete="CASCADE"), nullable=False
+    )
+    word_id: Mapped[int | None] = mapped_column(
+        ForeignKey("vocab_words.id", ondelete="SET NULL"), nullable=True
+    )
+    word: Mapped[str] = mapped_column(String(120), nullable=False)  # 目标词原形（来自训练册）
+    surface_norm: Mapped[str] = mapped_column(String(120), nullable=False)  # 归一化目标词（小写）
+    pos: Mapped[str | None] = mapped_column(String(32))  # 词性（训练册）
+    meaning: Mapped[str | None] = mapped_column(Text)  # 释义（训练册，只读展示）
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
+
+    __table_args__ = (
+        UniqueConstraint("article_id", "surface_norm", name="uq_reading_target_article_norm"),
+        Index("idx_reading_target_article", "article_id"),
+        Index("idx_reading_target_word", "word_id"),
     )
 
 

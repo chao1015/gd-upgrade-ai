@@ -70,7 +70,7 @@ function ArticleList({ onOpen }: { onOpen: (id: number) => void }) {
 
   return (
     <div>
-      <SectionTitle title="英语阅读训练" desc="基于考纲词库的阅读练习，正文中的考纲词自动高亮，点击即可查词" />
+      <SectionTitle title="英语阅读训练" desc="淡色标记为本篇目标词；其他考纲词无样式但同样可点击查词" />
       {isAdmin && (
         <div className="mb-3 flex items-center justify-between rounded-lg border border-line bg-raise/40 px-3 py-2">
           <span className="text-[12px] text-sub">管理员：共 {adminArticles.length} 篇（含未发布），可导入/预览/发布</span>
@@ -91,6 +91,7 @@ function ArticleList({ onOpen }: { onOpen: (id: number) => void }) {
                   <th className="px-3 py-2 text-left">标题</th>
                   <th className="px-3 py-2 text-left">主题</th>
                   <th className="px-3 py-2 text-left">难度</th>
+                  <th className="px-3 py-2 text-right" title="本片目标词命中数 / 目标词总数">目标词</th>
                   <th className="px-3 py-2 text-right">考纲词</th>
                   <th className="px-3 py-2 text-right">出现</th>
                   <th className="px-3 py-2 text-left">阅读状态</th>
@@ -104,6 +105,9 @@ function ArticleList({ onOpen }: { onOpen: (id: number) => void }) {
                     <td className="px-3 py-2 font-medium">{a.title}</td>
                     <td className="px-3 py-2 text-sub">{a.topic || '—'}</td>
                     <td className="px-3 py-2">{a.difficulty ? (DIFF_LABEL[a.difficulty] || a.difficulty) : '—'}</td>
+                    <td className="px-3 py-2 text-right">
+                      {a.target_count > 0 ? `${a.target_hit_count}/${a.target_count}` : '—'}
+                    </td>
                     <td className="px-3 py-2 text-right">{a.confirmed_word_count}</td>
                     <td className="px-3 py-2 text-right text-sub">{a.occurrence_count}</td>
                     <td className={cx('px-3 py-2', READ_CLS[a.read_status])}>{READ_LABEL[a.read_status]}</td>
@@ -130,6 +134,7 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
   const [picked, setPicked] = useState<Highlight | null>(null)
   const [showTrans, setShowTrans] = useState(false)
   const [showQuestions, setShowQuestions] = useState(false)
+  const [showTargets, setShowTargets] = useState(false)
   const [statusBusy, setStatusBusy] = useState(false)
 
   const load = useCallback(() => {
@@ -174,8 +179,8 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
       nodes.push(
         <button
           key={h.id}
-          className="reading-word"
-          title={h.surface_norm}
+          className={h.is_target ? 'reading-word' : 'reading-gloss'}
+          title={h.is_target ? `${h.surface_norm}（本篇目标词，点击查词）` : `${h.surface_norm}（考纲词，点击查词）`}
           onClick={() => setPicked(h)}
         >{text.slice(h.start_offset, h.end_offset)}</button>,
       )
@@ -204,18 +209,31 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
           </div>
         }
       />
-      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        <Stat
+          label="目标词命中"
+          value={data.target_count > 0 ? `${data.target_hit_count}/${data.target_count}` : '—'}
+          hint={data.target_count > 0 ? '淡色高亮' : '未提供目标词表，全文考纲词高亮'}
+        />
         <Stat label="考纲词数" value={data.confirmed_word_count} />
         <Stat label="出现次数" value={data.occurrence_count} />
         <Stat label="待审核" value={data.pending_count} />
         <Stat label="未匹配" value={data.unmatched_count} />
       </div>
       <Card className="p-4 sm:p-6">
-        <div className="mb-2 text-[12px] text-sub">正文（蓝色下划线的考纲词可点击查看释义）</div>
+        <div className="mb-2 text-[12px] text-sub">
+          <span className="mr-1 rounded-sm bg-[var(--reading-target-bg)] px-1 py-0.5 text-[11px] text-ink">淡色标记</span>
+          为本篇目标词；其他考纲词不带标记，悬停或点击仍可查词。
+        </div>
         {data.paragraphs.map((p, pi) => renderParagraph(p, pi))}
       </Card>
-      {(data.translation.length > 0 || data.questions.length > 0) && (
-        <div className="mt-3 flex gap-2">
+      {(data.translation.length > 0 || data.questions.length > 0 || data.targets.length > 0) && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {data.targets.length > 0 && (
+            <button className="btn btn-ghost" onClick={() => setShowTargets((v) => !v)}>
+              {showTargets ? '收起' : '查看'}本篇目标词（{data.targets.length}）
+            </button>
+          )}
           {data.translation.length > 0 && (
             <button className="btn btn-ghost" onClick={() => setShowTrans((v) => !v)}>
               {showTrans ? '收起' : '查看'}中文翻译
@@ -227,6 +245,24 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
             </button>
           )}
         </div>
+      )}
+      {showTargets && data.targets.length > 0 && (
+        <Card className="mt-2 p-4">
+          <div className="mb-2 text-[12px] font-medium text-sub">
+            本篇目标词（{data.target_hit_count}/{data.target_count} 已在正文命中；只读展示训练册释义）
+          </div>
+          <div className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3">
+            {data.targets.map((t) => (
+              <div key={t.id} className="flex items-baseline gap-1.5 text-[13px]">
+                <span className={cx('h-1.5 w-1.5 shrink-0 rounded-full', t.hit ? 'bg-warn' : 'bg-line')} />
+                <span className="font-medium">{t.word}</span>
+                {t.pos && <span className="text-[11px] text-sub">{t.pos}</span>}
+                <span className="truncate text-[12px] text-sub">{t.meaning || ''}</span>
+                {!t.hit && <span className="text-[11px] text-sub">（未在正文命中）</span>}
+              </div>
+            ))}
+          </div>
+        </Card>
       )}
       {showTrans && data.translation.length > 0 && (
         <Card className="mt-2 p-4">
@@ -310,6 +346,59 @@ function renderJsonBlock(v: unknown): React.ReactNode {
   return String(v)
 }
 
+// ============================================================ 目标词屈折变形确认（B+）
+
+function TargetInflectionManager() {
+  const [items, setItems] = useState<Record<string, unknown>[]>([])
+  const [total, setTotal] = useState(0)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState<number | null>(null)
+
+  const load = useCallback(() => {
+    readingApi.admin.reviews('auto', undefined, 'target_inflection')
+      .then((r) => { setItems(r.items as Record<string, unknown>[]); setTotal(r.total) })
+      .catch((e: Error) => setError(e.message))
+  }, [])
+  useEffect(() => { load() }, [load])
+
+  const act = async (id: number, action: 'confirm' | 'reject') => {
+    setBusyId(id)
+    try { await readingApi.admin.review(id, action); load() }
+    catch (e) { setError((e as Error).message) } finally { setBusyId(null) }
+  }
+
+  return (
+    <div>
+      {error && <ErrorBar message={error} />}
+      <p className="mb-2 text-[12px] text-sub">
+        目标词的屈折变形（如 found→find、left→leave、lay→lie、toughest→tough）已按本篇目标词表临时关联并允许高亮；请逐条确认是否属于该目标词，忽略后该处不再高亮且不建词。
+      </p>
+      {items.length === 0 ? <Empty text="暂无待确认的目标词变形" /> : (
+        <Card className="overflow-hidden p-0">
+          <div className="divide-y divide-line/60">
+            {items.map((o) => (
+              <div key={String(o.id)} className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
+                <div className="min-w-0">
+                  <span className="font-medium">{String(o.surface_form)}</span>
+                  <span className="mx-1 text-sub">→</span>
+                  <span className="font-medium text-warn">{String(o.word || `#${o.word_id}`)}</span>
+                  <span className="ml-2 text-[11px] text-sub">文章 #{String(o.article_id)} · 置信 {Number(o.confidence).toFixed(2)}</span>
+                  {String(o.sentence_context || '') && <div className="truncate text-[11px] text-sub">{String(o.sentence_context)}</div>}
+                </div>
+                <div className="flex shrink-0 gap-1.5">
+                  <button className="btn btn-sm btn-ghost" disabled={busyId === o.id} onClick={() => act(Number(o.id), 'reject')}>忽略</button>
+                  <button className="btn btn-sm btn-primary" disabled={busyId === o.id} onClick={() => act(Number(o.id), 'confirm')}>确认</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+      <p className="mt-2 text-[11px] text-sub">共 {total} 条待确认。</p>
+    </div>
+  )
+}
+
 // ============================================================ 查词弹窗：复用三个现有接口
 
 function WordPopup({ highlight, bookId, onClose }: { highlight: Highlight; bookId: number; onClose: () => void }) {
@@ -390,18 +479,21 @@ function AdminPanel({
   importOpen: boolean
   setImportOpen: (v: boolean) => void
 }) {
-  const [tab, setTab] = useState<'import' | 'review'>('import')
+  const [tab, setTab] = useState<'import' | 'review' | 'inflection'>('import')
   return (
     <div className="mt-6 border-t border-line pt-5">
-      <SectionTitle title="管理后台" desc="导入文章、审核低置信匹配、发布/下架" />
-      <div className="mb-3 flex gap-1.5">
+      <SectionTitle title="管理后台" desc="导入文章、审核低置信匹配、确认目标词变形、发布/下架" />
+      <div className="mb-3 flex flex-wrap gap-1.5">
         <button className={cx('btn btn-sm', tab === 'import' ? 'btn-primary' : 'btn-ghost')} onClick={() => setTab('import')}>导入与发布</button>
         <button className={cx('btn btn-sm', tab === 'review' ? 'btn-primary' : 'btn-ghost')} onClick={() => setTab('review')}>匹配审核</button>
+        <button className={cx('btn btn-sm', tab === 'inflection' ? 'btn-primary' : 'btn-ghost')} onClick={() => setTab('inflection')}>目标词变形</button>
       </div>
       {tab === 'import' ? (
         <ImportManager articles={articles} refresh={refresh} open={importOpen} setOpen={setImportOpen} />
-      ) : (
+      ) : tab === 'review' ? (
         <ReviewManager />
+      ) : (
+        <TargetInflectionManager />
       )}
     </div>
   )
@@ -436,7 +528,7 @@ function ImportManager({
       const parsed = JSON.parse(raw)
       const res = await readingApi.admin.commit(preview.book_id, parsed, publish)
       setOpen(false); setPreview(null); refresh()
-      alert(`导入完成：新增 ${res.created_count} 篇，跳过 ${res.skipped.length} 篇，出现记录 ${res.occurrence_count} 条（待审核 ${res.pending_count}）`)
+      alert(`导入完成：新增 ${res.created_count} 篇，跳过 ${res.skipped.length} 篇，出现记录 ${res.occurrence_count} 条（待审核 ${res.pending_count}${res.target_inflection_count ? `，目标词变形待确认 ${res.target_inflection_count}` : ''}）`)
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
 
@@ -466,7 +558,7 @@ function ImportManager({
       </Card>
 
       <Modal open={open} onClose={() => setOpen(false)} title="导入文章（先预览再确认，不自动写库）" width={720}>
-        <p className="mb-2 text-[12px] text-sub">粘贴 JSON 文章数组；字段：title / no / topic / difficulty / paragraphs（数组）/ translation / questions / answer / analysis。预览只做归一化与本地匹配，不写数据库。</p>
+        <p className="mb-2 text-[12px] text-sub">粘贴 JSON 文章数组；字段：title / no / topic / difficulty / paragraphs（数组）/ translation / questions / answer / analysis，可选 targets（目标词表，元素含 word / pos / meaning；有则仅目标词加高亮，无则全文考纲词高亮）。预览只做归一化与本地匹配，不写数据库。</p>
         <textarea className="input min-h-[180px] w-full font-mono text-[12px]" value={raw} onChange={(e) => setRaw(e.target.value)} />
         <div className="mt-2 flex gap-2">
           <button className="btn btn-primary" onClick={doPreview} disabled={busy}>生成预览与匹配报告</button>
@@ -504,6 +596,13 @@ function PreviewRow({ item }: { item: PreviewItem }) {
           <span>考纲词 {r.confirmed_word_count}</span>
           <span>覆盖率 {(r.coverage * 100).toFixed(1)}%</span>
           <span>待审 {r.pending_count} / 未匹配 {r.unmatched_count}</span>
+        </div>
+      )}
+      {r && (r.target_count ?? 0) > 0 && (
+        <div className="mt-1.5 text-sub">
+          目标词命中 {r.target_hit_count ?? 0}/{r.target_count}
+          {r.target_missed_words && r.target_missed_words.length > 0 ? `（未命中：${r.target_missed_words.join('、')}）` : ''}
+          {(r.target_inflection_count ?? 0) > 0 ? ` · 屈折变形待确认 ${r.target_inflection_count}` : ''}
         </div>
       )}
       {r && r.unmatched_words.length > 0 && (

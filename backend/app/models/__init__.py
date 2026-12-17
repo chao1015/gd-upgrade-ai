@@ -31,7 +31,12 @@ from app.models.practice import (
     PracticeItem,
     PracticeSession,
 )
-from app.models.reading import ReadingArticle, ReadingUserProgress, ReadingWordOccurrence
+from app.models.reading import (
+    ReadingArticle,
+    ReadingArticleTarget,
+    ReadingUserProgress,
+    ReadingWordOccurrence,
+)
 from app.models.vocab import (
     VocabAiNote,
     VocabBook,
@@ -72,6 +77,7 @@ __all__ = [
     "PracticeSession",
     "Question",
     "ReadingArticle",
+    "ReadingArticleTarget",
     "ReadingUserProgress",
     "ReadingWordOccurrence",
     "ReviewItem",

@@ -185,10 +185,10 @@
 - 前端：`/exam-bank` 资料库（发布/取消发布）、`/exam-bank/papers/:id/review` 审核工作台（核定答案/通过/相似对比/溯源/批量通过/抽样）、`/exam-bank/quality` 质量与核验、`/exam-bank/stats` 真题分析。
 - 数据流：上传 → 提取原文（只增）→ AI 拆题候选（待审池，永不自动入库）→ 查重打标 → 人工审核/核定 → 转正 `questions`（`is_active` 跟随试卷发布状态，默认 `pilot` 不可见）→ 发布可见 → 官方统计/检索；全程 `candidate_revisions` 与 `exam_bank_audit.jsonl` 审计，无硬删除接口。
 
-## 英语阅读训练模块（阶段 1）
+## 英语阅读训练模块（阶段 1 + 阶段 2 B+）
 
-- 后端服务：`services/reading_match.py`（纯本地词形匹配：归一化/复数/时态/不规则/派生低置信，连字符/点号/多词词条短语预匹配，不调 AI，按 `(book_id, word_norm)` 查词库、不强绑派生词）、`services/reading_service.py`（文章归一化、内容指纹查重、只读预览、导入只写新表、统计、阅读状态）、`services/reading_docx.py`（真实训练册 DOCX 固定六节解析适配，纯格式转换，不写库）。
-- 新表（只新增，不改任何现有表）：`reading_articles`（正文 JSON 段落 + 翻译/题目/答案/解析预留 + 指纹 + 发布状态，Shared 归属）、`reading_word_occurrences`（每条出现带 `para_index/start_offset/end_offset/surface_form/surface_norm/sentence_context/word_id/review_status`，从属于文章、无归属列）、`reading_user_progress`（按账号隔离，Owned 归属）。已注册进 `tenancy` 的 owned/shared 模型列表。
-- 接口：`api/v1/reading.py`（11 端点，前缀 `/api/reading`；用户端只读已发布文章，管理端写操作全部 `require_admin()`）。`api/v1/vocab.py` 新增只读 `GET /vocab/words/{id}`。
-- 前端：`/vocab/reading`（VocabTabs 新增「阅读训练」），文章列表/详情 + 段落内高亮（仅 auto/confirmed）+ 点击查词弹窗（复用收藏/错词本/立即练三个现有接口），管理端导入预览/确认/发布/下架/匹配审核。学习页 `VocabStudy` 新增 `?words=` 入口（`study/queue` 传 `word_ids`）。
-- 工具：`scripts/reading_import_preview.py` 只读预览脚本（支持 JSON 与训练册 `.docx`，`--only`/`--md`），输出预览、目标词交叉核验与匹配报告（未匹配/低置信全册聚合），不写库；建议指向隔离库副本运行。
+- 后端服务：`services/reading_match.py`（纯本地词形匹配：归一化/复数/时态/不规则/派生低置信，连字符/点号/多词词条短语预匹配；阶段 2 新增目标词命中与保守屈折覆盖 `inflection_bases/apply_target_matches`：仅目标词唯一屈折变形才覆盖并留 `target_inflection` 待确认，不调 AI）、`services/reading_service.py`（文章归一化含 targets、内容指纹查重、只读预览、导入只写新表、目标词/统计、阅读状态）、`services/reading_docx.py`（真实训练册 DOCX 固定六节解析适配，输出 targets/target_words，纯格式转换，不写库）。
+- 新表（只新增，不改任何现有表）：`reading_articles`（正文 JSON 段落 + 翻译/题目/答案/解析预留 + 指纹 + 发布状态，Shared 归属）、`reading_article_targets`（阶段 2：本篇目标词 word_id/原形/词性/训练册释义 + 命中统计，从属于文章）、`reading_word_occurrences`（每条出现带 `para_index/start_offset/end_offset/surface_form/surface_norm/sentence_context/word_id/review_status`，从属于文章、无归属列）、`reading_user_progress`（按账号隔离，Owned 归属）。已注册进 `tenancy` 的 owned/shared 模型列表。
+- 接口：`api/v1/reading.py`（11 端点，前缀 `/api/reading`；用户端只读已发布文章，管理端写操作全部 `require_admin()`；阶段 2 详情增加 `is_target/targets/target_count/target_hit_count`，`/admin/reviews` 支持 `match_method` 过滤）。`api/v1/vocab.py` 新增只读 `GET /vocab/words/{id}`。
+- 前端：`/vocab/reading`（VocabTabs 新增「阅读训练」），文章列表/详情 + 段落内高亮分层（仅 `is_target` 目标词加淡黄高亮；其他已确认考纲词无静态样式、悬停浅底、可点击查词）+ 点击查词弹窗（复用收藏/错词本/立即练三个现有接口）+ 本篇目标词面板，管理端导入预览/确认/发布/下架/匹配审核/目标词变形确认。学习页 `VocabStudy` 新增 `?words=` 入口（`study/queue` 传 `word_ids`）。
+- 工具：`scripts/reading_import_preview.py` 只读预览脚本（支持 JSON 与训练册 `.docx`，`--only`/`--md`），输出预览、目标词交叉核验（含屈折变形待确认清单）与匹配报告（未匹配/低置信全册聚合），不写库；建议指向隔离库副本运行。

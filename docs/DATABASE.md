@@ -395,11 +395,13 @@ ai_threads / ai_messages ─── ai_usage_logs（调用流水，独立记录�
 
 **恢复演练记录（2026-12-16）**：在线上服务器 `/tmp/zb_restore_drill` 解压 `pre-accounts-20261216-161909.db.gz` 副本验证：`gzip -t` ok、`PRAGMA integrity_check` ok、29 张表、`questions=2333`、`knowledge_nodes=85`、`subjects=4`；演练后已清理临时文件。**这是副本演练，未对正式库做任何破坏性操作。**
 
-### 6.5 英语阅读训练阶段 1 新增表（只读预览不写库）
+### 6.5 英语阅读训练新增表（阶段 1 三表 + 阶段 2 B+ 目标词表）
 
-- 阶段 1 只新增 3 张表，不修改 `vocab_words / vocab_progress / vocab_mistakes` 等任何现有表结构；由 `Base.metadata.create_all` 自动建表（旧库启动即补建），`migrate.py` 无需改动。
+- 阶段 1 只新增 3 张表，不修改 `vocab_words / vocab_progress / vocab_mistakes` 等任何现有表结构；阶段 2 B+ 再新增第 4 张表 `reading_article_targets`，同样不改动任何现有表（含前 3 张 `reading_*`）。均由 `Base.metadata.create_all` 自动建表（旧库启动即补建），`migrate.py` 无需改动。
   - `reading_articles`：`id / no / title / topic / difficulty / book_id / paragraphs_json / translation_json / questions_json / answer_json / analysis_json / content_fingerprint(UNIQUE) / publish_status / word_count / owner_id / 时间戳`。
-  - `reading_word_occurrences`：`id / article_id / word_id(可空, FK vocab_words SET NULL) / surface_form / surface_norm / para_index / start_offset / end_offset / sentence_context / match_method / confidence / review_status / candidates_json / created_at`。`word_id` 指向现有词库，绝不复制释义；未匹配仅存归一化词形供审核。
+  - `reading_article_targets`（阶段 2）：`id / article_id(FK CASCADE) / word_id(可空, FK vocab_words SET NULL) / word / surface_norm / pos / meaning / created_at`，`UNIQUE(article_id, surface_norm)`，索引 `article_id`、`word_id`。存本篇目标词原形、词性与训练册释义（只读展示），不在词库新建词、不复制释义进 `vocab_words`。
+  - `reading_word_occurrences`：`id / article_id / word_id(可空, FK vocab_words SET NULL) / surface_form / surface_norm / para_index / start_offset / end_offset / sentence_context / match_method / confidence / review_status / candidates_json / created_at`。`word_id` 指向现有词库，绝不复制释义；未匹配仅存归一化词形供审核。`match_method` 取值 `exact/rule/target_inflection/manual/none`，其中 `target_inflection` 为目标词屈折变形覆盖（待管理员确认，确认后保留留痕）。
   - `reading_user_progress`：`id / user_id / article_id (UNIQUE(user_id,article_id)) / status / last_read_at / updated_at`。
-- 多租户：文章为 Shared（`owner_id` NULL=管理员全局可见），阅读进度为 Owned（`user_id` 按账号隔离），出现记录从属于文章、通过文章可见性间接约束。
+- 多租户：文章为 Shared（`owner_id` NULL=管理员全局可见），阅读进度为 Owned（`user_id` 按账号隔离），出现记录与目标词表从属于文章、通过文章可见性间接约束。
 - 备份：阶段 1 编码前已用 `sqlite3 .backup`（不停机、含 WAL）生成回滚点 `backups/pre-reading-stage1-20261217-232945/`，`PRAGMA integrity_check=ok` 且行数一致。
+- 阶段 2 隔离库验证（生产快照副本）：41 表 → 45 表，仅新增 4 张 `reading_*`，现有表 DDL 与数据行数 0 变化；详见 `docs/18-英语阅读训练-阶段2B+目标词高亮分层与匹配报告.md`。
