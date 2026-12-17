@@ -457,6 +457,25 @@ def list_words(
     return {"total": total, "page": page, "size": size, "items": items}
 
 
+@router.get("/words/{word_id}")
+def get_word(word_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """只读查词：复用词库数据与当前账号进度，供阅读弹窗点击查词。不复制释义、不新建词、不建进度。"""
+    w = _word_or_404(db, word_id)
+    progress = db.scalar(
+        select(VocabProgress).where(
+            VocabProgress.word_id == word_id, VocabProgress.book_id == w.book_id
+        )
+    )
+    book = db.get(VocabBook, w.book_id)
+    mistake_count = int(
+        db.scalar(
+            select(func.count()).select_from(VocabMistake).where(VocabMistake.word_id == word_id)
+        )
+        or 0
+    )
+    return _word_dict(w, progress, mistake_count, book.name if book else None)
+
+
 @router.post("/words", status_code=201)
 def create_word(payload: WordCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
     book = _book_or_404(db, payload.book_id)

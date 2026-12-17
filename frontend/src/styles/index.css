@@ -94,6 +94,9 @@ button {
   .btn-ghost {
     @apply border-transparent bg-transparent hover:bg-raise;
   }
+  .btn-sm {
+    @apply px-2 py-1 text-[12px];
+  }
   .btn-danger {
     @apply border-transparent bg-danger text-white hover:opacity-90;
   }
@@ -181,4 +184,13 @@ button {
   border: 1px solid var(--line);
   padding: 4px 8px;
   font-size: 13px;
+}
+
+/* 英语阅读训练：正文中的考纲词高亮，点击查词 */
+.reading-word {
+  @apply cursor-pointer rounded-sm border-0 border-b border-dashed border-brand px-0.5 py-0 text-inherit transition-colors;
+  background-color: var(--brand-soft);
+}
+.reading-word:hover {
+  @apply bg-brandsoft;
 }

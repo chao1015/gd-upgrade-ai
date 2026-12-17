@@ -394,3 +394,12 @@ ai_threads / ai_messages ─── ai_usage_logs（调用流水，独立记录�
 5. 恢复失败（快照损坏 / 恢复后起不来 / 数据不对）→ 换上一份快照，或把 `before-restore-*` 换回原位先回到恢复前状态，再排查。详见 `DEPLOYMENT.md §8.7`。
 
 **恢复演练记录（2026-12-16）**：在线上服务器 `/tmp/zb_restore_drill` 解压 `pre-accounts-20261216-161909.db.gz` 副本验证：`gzip -t` ok、`PRAGMA integrity_check` ok、29 张表、`questions=2333`、`knowledge_nodes=85`、`subjects=4`；演练后已清理临时文件。**这是副本演练，未对正式库做任何破坏性操作。**
+
+### 6.5 英语阅读训练阶段 1 新增表（只读预览不写库）
+
+- 阶段 1 只新增 3 张表，不修改 `vocab_words / vocab_progress / vocab_mistakes` 等任何现有表结构；由 `Base.metadata.create_all` 自动建表（旧库启动即补建），`migrate.py` 无需改动。
+  - `reading_articles`：`id / no / title / topic / difficulty / book_id / paragraphs_json / translation_json / questions_json / answer_json / analysis_json / content_fingerprint(UNIQUE) / publish_status / word_count / owner_id / 时间戳`。
+  - `reading_word_occurrences`：`id / article_id / word_id(可空, FK vocab_words SET NULL) / surface_form / surface_norm / para_index / start_offset / end_offset / sentence_context / match_method / confidence / review_status / candidates_json / created_at`。`word_id` 指向现有词库，绝不复制释义；未匹配仅存归一化词形供审核。
+  - `reading_user_progress`：`id / user_id / article_id (UNIQUE(user_id,article_id)) / status / last_read_at / updated_at`。
+- 多租户：文章为 Shared（`owner_id` NULL=管理员全局可见），阅读进度为 Owned（`user_id` 按账号隔离），出现记录从属于文章、通过文章可见性间接约束。
+- 备份：阶段 1 编码前已用 `sqlite3 .backup`（不停机、含 WAL）生成回滚点 `backups/pre-reading-stage1-20261217-232945/`，`PRAGMA integrity_check=ok` 且行数一致。

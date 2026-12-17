@@ -5,6 +5,7 @@ const TABS = [
   { to: '/vocab', label: '词书管理', end: true },
   { to: '/vocab/study', label: '背单词' },
   { to: '/vocab/mistakes', label: '错词本' },
+  { to: '/vocab/reading', label: '阅读训练' },
   { to: '/vocab/stats', label: '学习统计' },
 ]
 

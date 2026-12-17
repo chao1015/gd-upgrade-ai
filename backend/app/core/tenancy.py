@@ -45,6 +45,7 @@ def _owned_models() -> list[type]:
         PlanTask,
         PracticeItem,
         PracticeSession,
+        ReadingUserProgress,
         ReviewItem,
         ReviewLog,
         StudySession,
@@ -57,15 +58,15 @@ def _owned_models() -> list[type]:
     return [
         AIMessage, AIThread, AIUsageLog, Attachment, CodeSubmission, Exam,
         ExamQuestion, Mistake, NodeProgress, Note, Plan, PlanTask, PracticeItem,
-        PracticeSession, ReviewItem, ReviewLog, StudySession, VocabAiNote,
-        VocabMistake, VocabProgress, VocabReviewLog,
+        PracticeSession, ReadingUserProgress, ReviewItem, ReviewLog, StudySession,
+        VocabAiNote, VocabMistake, VocabProgress, VocabReviewLog,
     ]
 
 
 def _shared_models() -> list[type]:
-    from app.models import AICustomModel, Question, StudyMaterial, VocabBook, VocabWord
+    from app.models import AICustomModel, Question, ReadingArticle, StudyMaterial, VocabBook, VocabWord
 
-    return [AICustomModel, Question, StudyMaterial, VocabBook, VocabWord]
+    return [AICustomModel, Question, ReadingArticle, StudyMaterial, VocabBook, VocabWord]
 
 
 _installed = False

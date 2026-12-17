@@ -16,6 +16,7 @@ import Mistakes from './pages/Mistakes'
 import Plan from './pages/Plan'
 import Practice from './pages/Practice'
 import Questions from './pages/Questions'
+import Reading from './pages/Reading'
 import Review from './pages/Review'
 import Settings from './pages/Settings'
 import Stats from './pages/Stats'
@@ -53,6 +54,7 @@ export default function App() {
           <Route path="vocab/study" element={<VocabStudy />} />
           <Route path="vocab/mistakes" element={<VocabMistakes />} />
           <Route path="vocab/stats" element={<VocabStats />} />
+          <Route path="vocab/reading" element={<Reading />} />
           <Route path="review" element={<Review />} />
           <Route path="materials" element={<Materials />} />
           <Route path="exam-bank" element={<ExamBank />} />

@@ -37,7 +37,7 @@ python -m pytest -k "login or tenancy" -q
 python -m pytest --collect-only -q
 ```
 
-**最近一次实测结果（2026-12-17）**：`119 passed, 1 warning in 24.86s`
+**最近一次实测结果（2026-12-17）**：`125 passed, 1 warning in 34.37s`
 （1 条 warning 来自 Starlette 对 httpx 的弃用提示，不影响结果。）
 
 ### 前端检查
@@ -68,6 +68,7 @@ npm run build
 | `tests/test_plans.py` | 15 | 学习计划：预算与任务上限、弱科多排任务、已掌握科目不排、完成任务写复习、到期复习优先、已有任务不自动重建、结转与过期、跳过/手动编辑、周视图、考试日后无任务、真实计时、月视图 |
 | `tests/test_exam.py` | 3 | 模考：组卷→开考→作答（不下发答案）→交卷判分→报告→统计入账；超量拒答；放弃考试 |
 | `tests/test_vocab.py` | 4 | 词书/单词 CRUD、CSV/XLSX/TXT/APKG 四格式导入、背单词与 SM-2、错词本、词汇统计与 AI 笔记 |
+| `tests/test_reading.py` | 6 | 英语阅读训练：词形归一化/规则变形、派生词不强绑、偏移定位、只读查词、预览不写库→导入→高亮→审核→发布/下架、link/reject 审核 |
 | `tests/test_auth.py` | 3 | 旧 PIN 门禁兼容路径：未持票拿不到数据、短口令拒绝、局域网地址与二维码 |
 | `tests/test_admin.py` | 2 | Admin UA 解析（Windows/Android/iOS/微信/脚本）、管理员登录/统计/改密/登出、票据隔离（zb_admin 与旧 PIN 票互不通用） |
 | `tests/test_tenancy.py` | 14 | **多租户核心**：账号隔离、全局题共享、私有题隔离、错误密码/伪造 Cookie、改密失效、掌握度隔离、自定义模型隔离、全局设置权限、登录锁定、跨用户越权写入、备份接口仅管理员、全局词书写入守卫、管理员用户管理、网盘资料管理员写/普通账号只读、本机账号免密切换（详见第 3/4 节） |
@@ -78,7 +79,7 @@ npm run build
 | `tests/test_exam_bank_stage2.py` | 9 | 历年真题资料库阶段二：解析权限（匿名 401/普通 403/管理员 200）、AI 拆题与确定性校验（原文答案 official、编造答案转 `inferred` + `ai_suggested_answer`、答案不在选项内清空、`needs_review` 与 flag 筛选）、候选生成不写正式题库、编辑 diff/快照不变/flag 重算/禁止改答案 422/无效知识点 400/忽略幂等/只读 409、AI 格式异常整批失败且失败后 retry 批次递进、独立答案卷匹配与同题号冲突、重解析新批次 superseded 旧候选只读且快照不变、换模型 purpose=model_change、解析运行冻结 409、归档/restricted 禁止解析、图片视觉转写（`vision_ocr`）、无视觉模型与视觉调用失败（不落残缺页） |
 | `tests/test_exam_bank.py` | 10 | 历年真题资料库阶段一：权限（匿名 401/普通 403/管理员 200）、归一化查重与 SimHash（10 种变体同指纹）、上传元数据/来源/版权校验（422）、扩展名与 magic 校验（400）、无文件/配额/大小/文件数限制（413/400）、同卷 sha256 重复（409）与跨卷重复提示（warnings）、流式下载/预览与审计时间线、PATCH 来源类型二次确认与授权必填、归档下架题目、软删干净卷与列表隐藏、有批次/转正题时 409 + 数据库 `ON DELETE RESTRICT`（`IntegrityError`）、存储抽象层与路径穿越防护、S3 骨架报错、迁移补列/补索引/指纹回填幂等、存量列保持 NULL、新增/导入题目同步写入 `norm_hash/simhash` |
 
-合计 **119 个用例**（与最近一次实测一致，含阶段三/五新增 7 个、答案截断降级拆分 1 个）。
+合计 **125 个用例**（与最近一次实测一致，含阶段三/五新增 7 个、答案截断降级拆分 1 个、阅读训练阶段 1 新增 6 个）。
 
 ---
 
@@ -209,14 +210,14 @@ npm run build
 - `tests/test_exam_bank.py`（10 用例）：权限三态、归一化/SimHash、上传校验、审计、归档/软删与 RESTRICT、存储抽象、迁移回填。
 - `tests/test_exam_bank_stage2.py`（9 用例）：解析批次规则、AI 输出严格校验、答案与答案卷出处、重解析 `superseded`、编辑/忽略、解析冻结、扫描页视觉转写、格式异常整批失败、题目/答案整卷输出被截断成非法 JSON 时按页对半拆分降级重试（`test_truncated_json_falls_back_to_page_level_chunks`）。
 - `tests/test_exam_bank_stage3.py`（7 用例）：阶段三/五权限门禁；核定答案（依据必填/选项校验）与转正（`inferred` 拒绝、幂等、pilot 不可见、编辑同步正式题）；发布/取消发布与可见性、检索 `include_pilot`；精确重复不可 force、近似重复需 `force+理由`；批量通过与版权门槛；抽样核验与双口径质量统计（修订率、严格正确率+Wilson、加权得分无区间、题级全对率、按批次/模型分组）；官方统计口径排除试点/mock/存量/归档/inferred 与来源对比；考纲上传。
-- 合计后端 **119 passed**；前端 `npm run typecheck && npm run build` 通过。
+- 合计后端 **125 passed**；前端 `npm run typecheck && npm run build` 通过（阅读训练阶段 1 产物 `index-BhvLoDCg.js` / `index-Dz78wsOD.css`）。
 
 ---
 
 ## 11. 提交前检查清单（建议每个 PR / 交付都跑）
 
 ```bash
-cd backend && python -m pytest -q          # 最近实测：119 passed
+cd backend && python -m pytest -q          # 最近实测：125 passed
 cd ../frontend && npm run build            # 类型检查 + 构建 + 生成 SW
 git status --short                          # 确认无 .env / *.db / 日志 / 上传文件被追踪
 ```

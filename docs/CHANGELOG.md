@@ -5,6 +5,20 @@
 
 ---
 
+## 英语阅读训练 · 阶段 1 MVP（2026-12-17，本地完成，未部署）
+
+- 新子模块：在「AI 英语单词」下新增「阅读训练」标签页（`/vocab/reading`），含文章列表、文章详情、考纲词高亮、点击查词、已读状态、管理端导入预览/确认/发布/下架/匹配审核
+- 新增 3 张表（只新增，不改任何现有表）：`reading_articles`（正文 JSON 段落数组 + 翻译/题目/答案/解析预留 JSON + 内容指纹查重 + 发布状态）、`reading_word_occurrences`（每条出现含 `para_index/start_offset/end_offset/surface_form/surface_norm/sentence_context/word_id/match_method/confidence/review_status/candidates_json`）、`reading_user_progress`（按账号隔离的阅读状态）；已注册多租户作用域（文章 Shared、阅读进度 Owned）
+- 只读查词接口 `GET /api/vocab/words/{word_id}`：复用 `_word_dict` 与当前账号进度，不复制释义、不新建词、不建进度
+- 本地词形匹配引擎 `services/reading_match.py`（不调 AI）：归一化（大小写/标点/所有格/缩写）+ 规则变形（复数/时态/不规则动词/比较级）+ 派生词低置信不强绑（able 不关联 ability）；固定按 `(book_id, word_norm)` 查词库；命中唯一候选=auto 高置信，多候选/派生=pending 待审（不高亮），未匹配=none；`reading_import_preview.py` 只读预览脚本输出预览与匹配报告，不写库
+- 复用三个现有学习动作（弹窗）：收藏 `POST /vocab/words/{id}/favorite {is_favorite:true}`、错词本 `POST /vocab/mistakes {book_id,word_id}`（严禁传自由文本，防自动建词）、立即练 `POST /vocab/study/queue {word_ids:[id]}` 并跳转背词页（学习页新增 `?words=` 入口）
+- 统计口径：覆盖考纲词数=已确认关联的去重 `word_id`（auto/confirmed）；总出现次数=已确认出现记录数；未匹配与待审核单列，不计入覆盖率；前端仅高亮 `word_id` 非空且 `review_status ∈ {auto,confirmed}` 的出现位置
+- 数据库备份：按方案 A（不停机 `sqlite3 .backup`）完成，回滚点 `/opt/zb2027/backups/pre-reading-stage1-20261217-232945/`（含合并 WAL 的 app.db、gz、verify.txt、行数校验，integrity=ok、COUNTS_MATCH）
+- 验证：后端 `125 passed`（新增 `tests/test_reading.py` 6 用例）；前端 `npm run typecheck && npm run build` 通过（产物 `index-BhvLoDCg.js` / `index-Dz78wsOD.css`）；只读预览脚本在隔离库实测确认 0 写入（reading_articles=0、occurrences=0）
+- 待办：等用户提供 2～3 篇真实样本做导入适配与准确率验证 → 阶段 2 批量导入 → 生产建表与导入前再次确认（当前未部署、未推 GitHub）
+
+---
+
 ## 背单词 · 打乱单词顺序选项（2026-12-17，已部署上线并推送 GitHub）
 
 - 背词准备页「选择学习方式」新增「打乱单词顺序」复选框：默认关闭（保持后端原有顺序，例如智能模式按到期时间、错词专项按错误次数排序），开启后本轮按随机顺序显示；偏好以 `localStorage` 键 `zb:vocab:shuffle` 跨轮次保留，隐私模式不可写时仅本页生效

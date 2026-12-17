@@ -184,3 +184,11 @@
 - 接口：`api/v1/exam_bank.py`（38 个端点，前缀 `/api/exam-bank`，全部管理员）；`api/v1/questions.py` 增加可选 `source_type/source_year/paper_id` 过滤（向后兼容）。
 - 前端：`/exam-bank` 资料库（发布/取消发布）、`/exam-bank/papers/:id/review` 审核工作台（核定答案/通过/相似对比/溯源/批量通过/抽样）、`/exam-bank/quality` 质量与核验、`/exam-bank/stats` 真题分析。
 - 数据流：上传 → 提取原文（只增）→ AI 拆题候选（待审池，永不自动入库）→ 查重打标 → 人工审核/核定 → 转正 `questions`（`is_active` 跟随试卷发布状态，默认 `pilot` 不可见）→ 发布可见 → 官方统计/检索；全程 `candidate_revisions` 与 `exam_bank_audit.jsonl` 审计，无硬删除接口。
+
+## 英语阅读训练模块（阶段 1）
+
+- 后端服务：`services/reading_match.py`（纯本地词形匹配：归一化/复数/时态/不规则/派生低置信，不调 AI，按 `(book_id, word_norm)` 查词库、不强绑派生词）、`services/reading_service.py`（文章归一化、内容指纹查重、只读预览、导入只写新表、统计、阅读状态）。
+- 新表（只新增，不改任何现有表）：`reading_articles`（正文 JSON 段落 + 翻译/题目/答案/解析预留 + 指纹 + 发布状态，Shared 归属）、`reading_word_occurrences`（每条出现带 `para_index/start_offset/end_offset/surface_form/surface_norm/sentence_context/word_id/review_status`，从属于文章、无归属列）、`reading_user_progress`（按账号隔离，Owned 归属）。已注册进 `tenancy` 的 owned/shared 模型列表。
+- 接口：`api/v1/reading.py`（11 端点，前缀 `/api/reading`；用户端只读已发布文章，管理端写操作全部 `require_admin()`）。`api/v1/vocab.py` 新增只读 `GET /vocab/words/{id}`。
+- 前端：`/vocab/reading`（VocabTabs 新增「阅读训练」），文章列表/详情 + 段落内高亮（仅 auto/confirmed）+ 点击查词弹窗（复用收藏/错词本/立即练三个现有接口），管理端导入预览/确认/发布/下架/匹配审核。学习页 `VocabStudy` 新增 `?words=` 入口（`study/queue` 传 `word_ids`）。
+- 工具：`scripts/reading_import_preview.py` 只读预览脚本，输出预览与匹配报告，不写库；建议指向隔离库副本运行。

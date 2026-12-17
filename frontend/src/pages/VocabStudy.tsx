@@ -173,6 +173,31 @@ export default function VocabStudy() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 阅读弹窗「立即练这个词」跳转过来时直接开局：走 study/queue 传 word_ids
+  useEffect(() => {
+    const wordsParam = search.get('words')
+    if (!wordsParam) return
+    const wordIds = wordsParam
+      .split(',')
+      .map((x) => Number(x))
+      .filter((n) => Number.isFinite(n) && n > 0)
+    if (!wordIds.length) return
+    api
+      .post<{ items: VocabQueueItem[] }>('/vocab/study/queue', {
+        book_id: bookId ? Number(bookId) : null,
+        word_ids: wordIds,
+        mode: 'en2zh',
+        scope: 'all',
+        count: Math.max(20, wordIds.length),
+      })
+      .then((res) => {
+        if (res.items.length) begin(res.items)
+        else setError('没有找到要练习的单词')
+      })
+      .catch((e: Error) => setError(e.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const start = async () => {
     setStarting(true)
     setError('')

@@ -1,6 +1,6 @@
 # API 接口清单
 
-> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **177 个端点**，分 18 个模块（含真题资料库 38 个，覆盖阶段一/二/三/五）。
+> 全部接口挂 `/api` 前缀下（FastAPI `include_router(api_router, prefix="/api")`），共 **191 个端点**（openapi 实测），分 19 个模块（含真题资料库、英语阅读训练阶段 1）。
 > 本地开发文档：`http://127.0.0.1:8000/docs`（FastAPI 自动生成 Swagger）。
 > 配套：[ARCHITECTURE.md](ARCHITECTURE.md)、[DATABASE.md](DATABASE.md)。
 
@@ -191,7 +191,7 @@
 | POST | `/ai/mistake-analysis` | 错题智能分析 | |
 | POST | `/ai/ocr` | 图片识题（OCR + AI） | multipart |
 
-## 15. 英语单词 `/api/vocab`（32，最大模块）
+## 15. 英语单词 `/api/vocab`（33，最大模块）
 
 **词书与单词**
 | 方法 | 路径 | 用途 |
@@ -205,6 +205,7 @@
 | POST | `/vocab/words` | 新增单词 |
 | PATCH | `/vocab/words/{id}` | 修改单词 |
 | DELETE | `/vocab/words/{id}` | 删除单词 |
+| GET | `/vocab/words/{id}` | 只读查词（阅读弹窗用，复用词库+当前进度，不建进度） |
 | POST | `/vocab/words/{id}/favorite` | 收藏/取消收藏 |
 
 **导入导出**
@@ -341,7 +342,33 @@
 - 质量统计口径：严格正确率与题级全对率是二项比例（Wilson 95%，样本 <30 标注仅供参考）；加权得分 `(correct+0.5×partial)/denom` 只报点估计 `{n,score}`，**不配区间**、不与严格正确率混算；修订率只统计 AI 有输出的题，缺失单列。
 - 官方统计口径（`official_stats_query`）：`questions.paper_id` 非空、`source_type='official'`、`is_active=1`、`owner_id IS NULL`、试卷 `paper_kind='official'` + `publish_status='published'` + 未归档未软删 + 版权允许、且存在 `approved` 候选（`answer_origin ∈ {official, manual}`）；试点卷、mock/ai_generated 卷、存量未标注题、`inferred` 全部排除。
 
-## 18. 接口核对方法
+## 18. 英语阅读训练 `/api/reading`（阶段 1，11）
+
+**用户端**
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/reading/articles` | 已发布文章列表（编号/标题/主题/难度/考纲词数/出现数/阅读状态） |
+| GET | `/reading/articles/{id}` | 文章详情：段落 + 高亮（仅 auto/confirmed）+ 翻译/题目/答案/解析（只读）+ 阅读状态 |
+| POST | `/reading/articles/{id}/read-status` | 标记阅读状态（unread/reading/read） |
+
+**管理端（需管理员）**
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/reading/admin/preview` | 导入预览：归一化 + 本地匹配 + 查重报告（不写库） |
+| POST | `/reading/admin/import` | 确认导入：只写 reading_* 新表；重复指纹跳过 |
+| GET | `/reading/admin/articles` | 全部文章（含草稿/下架） |
+| POST | `/reading/admin/articles/{id}/publish` | 发布（用户端可见） |
+| POST | `/reading/admin/articles/{id}/unpublish` | 下架 |
+| GET | `/reading/admin/reviews` | 待审核出现记录（`?status=pending/none&article_id=`） |
+| GET | `/reading/admin/unmatched-highfreq` | 未匹配词按归一化词形聚合（仅审核，不存释义） |
+| POST | `/reading/admin/occurrences/{id}/review` | 审核出现：`confirm`/`reject`/`link`（link 需 word_id） |
+
+- 匹配只用本地规则（归一化 + 复数/时态/不规则 + 派生词低置信），不调 AI；按 `(book_id, word_norm)` 查词库，不强绑派生词。
+- 覆盖考纲词数=已确认关联的去重 `word_id`；总出现数=已确认出现记录数；未匹配/待审核单列。
+- 高亮仅 `word_id` 非空且 `review_status ∈ {auto, confirmed}`；pending/rejected/none 不高亮。
+- 点击查词走 `GET /vocab/words/{id}`；弹窗复用收藏/错词本/立即练三个现有接口，错词本只传 `book_id`+`word_id`。
+
+## 19. 接口核对方法
 
 文档可能随版本演进滞后，接手者应随时以源码为权威来源核对：
 
