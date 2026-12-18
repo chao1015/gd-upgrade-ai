@@ -5,6 +5,16 @@
 
 ---
 
+## 修复：阅读训练详情页打开白屏（2026-12-18，已上线）
+
+- 现象：阅读训练列表正常，点进文章后白屏/无法打开；后端 `/api/reading/articles/{id}` 返回 200
+- 根因：`frontend/src/pages/Reading.tsx` 的 `ArticleDetailView` 把 `useMemo` 放在 `if (error) return` / `if (!data) return <Loader />` 之后；首次渲染 data 为空时未调用该 hook，数据到达后调用，触发 React「Rendered more hooks than during the previous render」崩溃
+- 修复：把 `useMemo` 移到所有条件 `return` 之前，空数据时返回空 Map，保证 hooks 调用顺序稳定
+- 上线：先备份 `frontend/dist` 到 `/opt/zb2027/backups/pre-reading-hooks-fix-20261218-104413/`，同步新前端产物 `index-n8aEJMvr.js` / `index-BSl5n9eP.css`；后端、数据库未改动
+- 验证：`npm run typecheck && npm run build` 通过；线上入口 HTML 已引用新 JS，资源返回 200
+
+---
+
 ## AI 思考快慢可选 + reasoning_content 兼容 + 智谱切快速档（2026-12-18，已上线）
 
 - 背景：智谱 GLM-5.3-Flash 强制思考且默认 `reasoning_effort=max`，实测约 55–65 tokens/s，且约 70% 调用返回空 `content`（内容实际在 `reasoning_content`）；DeepSeek-Flash 约 200–260 tokens/s。两端网络握手均约 0.1 秒，瓶颈在模型档位与空内容兜底

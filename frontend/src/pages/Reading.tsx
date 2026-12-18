@@ -154,12 +154,10 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
     }
   }
 
-  if (error) return <div><button className="btn btn-ghost mb-3" onClick={onBack}><Icon d={ICONS.arrowLeft} /> 返回</button><ErrorBar message={error} /></div>
-  if (!data) return <Loader />
-
-  // 按段落建立高亮索引：para_index -> 排序后的高亮
+  // 按段落建立高亮索引：para_index -> 排序后的高亮（必须放在任何条件 return 之前，保证 hooks 调用顺序稳定）
   const byPara = useMemo(() => {
     const map = new Map<number, Highlight[]>()
+    if (!data) return map
     for (const h of data.highlights) {
       const arr = map.get(h.para_index) || []
       arr.push(h)
@@ -168,6 +166,9 @@ function ArticleDetailView({ id, onBack }: { id: number; onBack: () => void }) {
     for (const arr of map.values()) arr.sort((a, b) => a.start_offset - b.start_offset)
     return map
   }, [data])
+
+  if (error) return <div><button className="btn btn-ghost mb-3" onClick={onBack}><Icon d={ICONS.arrowLeft} /> 返回</button><ErrorBar message={error} /></div>
+  if (!data) return <Loader />
 
   const renderParagraph = (text: string, pi: number) => {
     const hs = byPara.get(pi) || []

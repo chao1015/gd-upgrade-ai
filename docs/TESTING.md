@@ -211,7 +211,7 @@ npm run build
 - `tests/test_exam_bank.py`（10 用例）：权限三态、归一化/SimHash、上传校验、审计、归档/软删与 RESTRICT、存储抽象、迁移回填。
 - `tests/test_exam_bank_stage2.py`（9 用例）：解析批次规则、AI 输出严格校验、答案与答案卷出处、重解析 `superseded`、编辑/忽略、解析冻结、扫描页视觉转写、格式异常整批失败、题目/答案整卷输出被截断成非法 JSON 时按页对半拆分降级重试（`test_truncated_json_falls_back_to_page_level_chunks`）。
 - `tests/test_exam_bank_stage3.py`（7 用例）：阶段三/五权限门禁；核定答案（依据必填/选项校验）与转正（`inferred` 拒绝、幂等、pilot 不可见、编辑同步正式题）；发布/取消发布与可见性、检索 `include_pilot`；精确重复不可 force、近似重复需 `force+理由`；批量通过与版权门槛；抽样核验与双口径质量统计（修订率、严格正确率+Wilson、加权得分无区间、题级全对率、按批次/模型分组）；官方统计口径排除试点/mock/存量/归档/inferred 与来源对比；考纲上传。
-- 合计后端 **139 passed**；前端 `npm run typecheck && npm run build` 通过（AI 思考快慢 + 阅读训练阶段 2 B+ 产物 `index-C89yajWx.js` / `index-BSl5n9eP.css`）。
+- 合计后端 **139 passed**；前端 `npm run typecheck && npm run build` 通过（AI 思考快慢 + 阅读训练阶段 2 B+ 产物 `index-C89yajWx.js` / `index-BSl5n9eP.css`；2026-12-18 修复阅读详情页 hooks 顺序后产物为 `index-n8aEJMvr.js` / `index-BSl5n9eP.css`）。
 
 ---
 
